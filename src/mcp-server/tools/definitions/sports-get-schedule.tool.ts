@@ -31,7 +31,7 @@ const LEAGUE_ENUM = z.enum([
 
 export const sportsGetSchedule = tool('sports_get_schedule', {
   description:
-    'Upcoming and past fixtures for a team or league, with provider-calendar date windows of up to seven days and paged games. No dates uses the provider default slate, or the current season for an ESPN team (MLB teams: 14 days back to 30 ahead). NCAAB covers men’s Division I; NCAAF scoreboards cover FBS. Returns opponents, UTC start, venue, and available results.',
+    'Page fixtures by provider-calendar day, up to seven days per dated request. Without dates, get the league default slate or the current provider season for an ESPN team. MLB teams include regular season and postseason, adding the previous year if no finals or the next if no future fixtures. Use dates for spring training. NCAAB covers men’s Division I. NCAAF scoreboards cover FBS. Returns opponents, UTC start, venue, and available results.',
 
   annotations: { readOnlyHint: true, openWorldHint: true },
 
@@ -156,6 +156,10 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
         'Last provider day acquired in this call, at most seven days after the first inclusive.',
       ),
     scope: z.string().describe('Acquisition scope when dates are absent or bounded.'),
+    unavailableSeasons: z
+      .array(z.number())
+      .optional()
+      .describe('MLB seasons that could not be checked. Retry later for complete results.'),
     coverage: z.string().optional().describe('College scoreboard coverage when applicable.'),
     availableGames: z
       .number()
@@ -178,12 +182,18 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
     notice: z.string().optional().describe('Limit clamping or continuation guidance.'),
   },
 
+  enrichmentTrailer: {
+    unavailableSeasons: {
+      render: (years) => (years ? `**unavailableSeasons:** ${years.join(', ')}` : ''),
+    },
+  },
+
   errors: [
     {
       reason: 'ambiguous_team',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The team selector matches more than one canonical team.',
-      recovery: 'Choose an exact full name or abbreviation from the supplied candidates.',
+      recovery: 'Choose a unique full name or abbreviation if the supplied candidates have one.',
     },
     {
       reason: 'team_not_found',
@@ -196,6 +206,8 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
   async handler(input, ctx) {
     // biome-ignore lint/style/noNonNullAssertion: Zod enum guarantees a key in LEAGUE_ROUTES
     const route = LEAGUE_ROUTES[input.league]!;
+    const startedAtMs = Date.now();
+    let unavailableSeasons: number[] | undefined;
     const window = dateWindow(input.date_from, input.date_to);
     const teamFilter = input.team_name?.trim();
     const effectiveLimit = Math.min(input.limit ?? 100, 200);
@@ -224,13 +236,21 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
 
     if (route.mlbLeagueId) {
       if (team) {
-        const from =
-          window?.servedDateFrom ?? addCalendarDays(new Date().toISOString().slice(0, 10), -14);
-        const to =
-          window?.servedDateTo ?? addCalendarDays(new Date().toISOString().slice(0, 10), 30);
         if (!team.mlbId) throw ctx.fail('team_not_found', `No MLB ID for "${teamFilter}".`);
-        games = await getMlbService().getTeamScheduleRange(team.mlbId, from, to, ctx);
-        if (!window) scope = `MLB team window ${from} through ${to}`;
+        if (window) {
+          games = await getMlbService().getTeamScheduleRange(
+            team.mlbId,
+            window.servedDateFrom,
+            window.servedDateTo,
+            ctx,
+          );
+        } else {
+          ({ games, scope, unavailableSeasons } = await getMlbService().getTeamSeasonSchedule(
+            team.mlbId,
+            ctx,
+            startedAtMs,
+          ));
+        }
       } else {
         games = window
           ? await getMlbService().getScheduleRange(window.servedDateFrom, window.servedDateTo, ctx)
@@ -288,6 +308,7 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
     ctx.enrich({
       ...window,
       scope,
+      ...(unavailableSeasons ? { unavailableSeasons } : {}),
       availableGames,
       effectiveLimit,
       offset,

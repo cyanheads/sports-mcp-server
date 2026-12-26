@@ -66,13 +66,14 @@ it('keeps an ESPN pregame event on its provider day without score or clock place
   }
 });
 
-it('carries MLB schedule detail through scores, schedule, and the separately mapped team rows', async () => {
+it('preserves MLB status detail and excludes cancelled finals from team results', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-07-06T12:00:00Z'));
   const mariners = { id: 136, name: 'Seattle Mariners', abbreviation: 'SEA' };
   const oakland = { id: 133, name: 'Athletics', abbreviation: 'ATH' };
   const game = {
     gamePk: 111,
+    gameType: 'R',
     gameDate: '2026-07-05T01:00:00Z',
     status: { abstractGameState: 'Final', detailedState: 'Game Over' },
     teams: { home: { team: mariners, score: 5 }, away: { team: oakland, score: 0 } },
@@ -84,7 +85,12 @@ it('carries MLB schedule detail through scores, schedule, and the separately map
       const pathname = new URL(input).pathname;
       if (pathname.endsWith('/roster')) return Response.json({ roster: [] });
       if (pathname.endsWith('/teams')) return Response.json({ teams: [mariners] });
-      return Response.json({ dates: [{ date: '2026-07-04', games: [game] }] });
+      const cancelled = {
+        ...game,
+        gamePk: 823490,
+        status: { abstractGameState: 'Final', detailedState: 'Cancelled' },
+      };
+      return Response.json({ dates: [{ date: '2026-07-04', games: [game, cancelled] }] });
     }),
   );
 
@@ -102,9 +108,11 @@ it('carries MLB schedule detail through scores, schedule, and the separately map
     });
   }
   const expected = [{ id: 'mlb:111', status: 'final', statusDetail: 'Game Over' }];
-  expect(scores.structuredContent).toMatchObject({ games: expected });
-  expect(schedule.structuredContent).toMatchObject({ games: expected });
+  const all = [...expected, { id: 'mlb:823490', status: 'cancelled', statusDetail: 'Cancelled' }];
+  expect(scores.structuredContent).toMatchObject({ games: all });
+  expect(schedule.structuredContent).toMatchObject({ games: all });
   expect(team.structuredContent).toMatchObject({ recentResults: expected });
+  expect(JSON.stringify(team.content)).not.toContain('mlb:823490');
 });
 
 it('preserves competition-level ESPN detail and the full UTC start on both result surfaces', async () => {

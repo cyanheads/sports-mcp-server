@@ -11,6 +11,71 @@ vi.stubGlobal('fetch', vi.fn());
 import { MlbService } from '@/services/mlb/mlb-service.js';
 
 describe('MlbService', () => {
+  it.each([
+    { past: true, future: true, expected: ['2026'] },
+    { past: false, future: true, expected: ['2026', '2025'] },
+    { past: true, future: false, expected: ['2026', '2027'] },
+    { past: false, future: false, expected: ['2026', '2025', '2027'] },
+  ])('requests only missing season sides: $expected', async ({ past, future, expected }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-01T12:00:00Z'));
+    try {
+      const game = (
+        gamePk: number,
+        abstractGameState: string,
+        detailedState: string,
+        gameDate: string,
+      ) => ({
+        gamePk,
+        status: { abstractGameState, detailedState },
+        gameDate,
+        gameType: 'R',
+      });
+      const early = '2026-06-01T11:59:00Z';
+      const late = '2026-06-01T12:01:00Z';
+      const games = [
+        game(1, 'Final', 'Postponed', early),
+        game(2, 'Live', 'In Progress', early),
+        game(3, 'Preview', 'Scheduled', early),
+        game(4, 'Final', 'Cancelled', early),
+        { ...game(5, 'Final', 'Final', early), gameType: 'S' },
+        { ...game(6, 'Preview', 'Scheduled', late), gameType: 'S' },
+      ];
+      if (past) games.push({ ...game(7, 'Final', 'Final', early), gameType: 'F' });
+      if (future) games.push(game(8, 'Preview', 'Scheduled', late));
+      const seasons: Array<string | null> = [];
+      vi.mocked(fetch)
+        .mockReset()
+        .mockImplementation(async (input) => {
+          const query = new URL(String(input)).searchParams;
+          const season = query.get('season');
+          seasons.push(season);
+          return Response.json({ dates: season === '2026' ? [{ date: '2026-06-01', games }] : [] });
+        });
+      const result = await svc.getTeamSeasonSchedule(136, ctx, Date.now());
+      expect(seasons).toEqual(expected);
+      for (const [url] of vi.mocked(fetch).mock.calls) {
+        expect(Object.fromEntries(new URL(String(url)).searchParams)).toMatchObject({
+          sportId: '1',
+          teamId: '136',
+          gameType: 'R,F,D,L,W',
+          hydrate: 'team,linescore',
+        });
+      }
+      expect(result.games.map((g) => g.id)).toEqual([
+        'mlb:1',
+        'mlb:2',
+        'mlb:3',
+        'mlb:4',
+        ...(past ? ['mlb:7'] : []),
+        ...(future ? ['mlb:8'] : []),
+      ]);
+      expect(result.unavailableSeasons).toBeUndefined();
+      if (!future) expect(result.scope).toContain('2027 (empty)');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('preserves valid division ranks and leaves invalid ranks unknown', async () => {
     vi.mocked(fetch)
       .mockReset()
@@ -87,6 +152,51 @@ describe('MlbService', () => {
       urls.find((url) => url.pathname.endsWith('/standings'))?.searchParams.get('hydrate'),
     ).toBe('division,league');
     expect(urls.every((url) => url.searchParams.get('season') === '1993')).toBe(true);
+  });
+  it('keeps run totals, zeroes and literal clinch indicators distinct from missing stats', async () => {
+    const teamRecords = [
+      {
+        gamesPlayed: 162,
+        runsScored: 736,
+        runsAllowed: 650,
+        runDifferential: 86,
+        clinchIndicator: 'z',
+      },
+      { gamesPlayed: 1, runsScored: 0, runsAllowed: 2, runDifferential: -2, clinchIndicator: 'w' },
+      { gamesPlayed: 0, runsScored: '0', runsAllowed: 0, runDifferential: 0 },
+      {
+        gamesPlayed: ' ',
+        runsScored: false,
+        runsAllowed: -1,
+        runDifferential: 'N/A',
+        clinchIndicator: '',
+      },
+    ];
+    vi.mocked(fetch)
+      .mockReset()
+      .mockImplementation(async (url) =>
+        Response.json(
+          String(url).includes('/standings?') ? { records: [{ teamRecords }] } : { teams: [] },
+        ),
+      );
+    expect(await svc.getStandings('2026', ctx)).toMatchObject([
+      {
+        gamesPlayed: 162,
+        pointsFor: 736,
+        pointsAgainst: 650,
+        pointDifferential: 86,
+        clincher: 'z',
+      },
+      { gamesPlayed: 1, pointsFor: 0, pointsAgainst: 2, pointDifferential: -2, clincher: 'w' },
+      { gamesPlayed: 0, pointsFor: 0, pointsAgainst: 0, pointDifferential: 0, clincher: null },
+      {
+        gamesPlayed: null,
+        pointsFor: null,
+        pointsAgainst: null,
+        pointDifferential: null,
+        clincher: null,
+      },
+    ]);
   });
   it('preserves empty standings', async () => {
     vi.mocked(fetch)

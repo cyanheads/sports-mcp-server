@@ -15,10 +15,54 @@ import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { withRetry } from '@cyanheads/mcp-ts-core/utils';
 import { addCalendarDays } from '../date-window.js';
 import { fetchProviderText } from '../fetch-provider-text.js';
+import { standingTotals } from '../standing-totals.js';
 import type { GameDetail, NormalizedGame, NormalizedStanding, NormalizedTeam } from '../types.js';
 import { normalizeEspnGameDetail } from './espn-game-detail.js';
 
 const ESPN_BASE = 'https://site.api.espn.com';
+
+const TeamEntry = z.object({
+  team: z.object({
+    id: z.union([z.string().trim().min(1), z.int().positive()]),
+    name: z.string().nullish(),
+    abbreviation: z.string().nullish(),
+    location: z.string().nullish(),
+    displayName: z.string().nullish(),
+    logos: z.array(z.object({ href: z.string().nullish() })).nullish(),
+  }),
+});
+const TeamLeague = z.object({ teams: z.array(TeamEntry) });
+const TeamSport = z.object({ leagues: z.tuple([TeamLeague], z.unknown()) });
+const TeamInventory = z.object({ sports: z.tuple([TeamSport], z.unknown()) });
+
+const summaryText = z
+  .string()
+  .refine((value) => value.trim().length > 0)
+  .nullable()
+  .catch(null);
+const TeamRecord = z.object({
+  items: z.array(
+    z
+      .object({
+        type: z.enum(['total', 'home', 'road']),
+        summary: summaryText,
+      })
+      .nullable()
+      .catch(null),
+  ),
+});
+
+/** ESPN orders and omits splits differently across competitions. Keep its own notation. */
+function teamRecord(value: unknown) {
+  const parsed = TeamRecord.safeParse(value);
+  if (!parsed.success) return null;
+  const split = (type: 'total' | 'home' | 'road') =>
+    parsed.data.items.find((item) => item?.type === type && item.summary)?.summary ?? null;
+  const overall = split('total');
+  const home = split('home');
+  const road = split('road');
+  return overall || home || road ? { overall, home, road } : null;
+}
 
 const SummaryMetadata = z.looseObject({
   header: z.looseObject({
@@ -333,29 +377,23 @@ export class EspnService {
     const url = `${ESPN_BASE}/apis/site/v2/sports/${sport}/${league}/teams${inventory}`;
     ctx.log.debug('ESPN teams fetch', { sport, league });
 
-    const data = await this.fetchJson<{ sports?: unknown[] }>(url, ctx);
-    const sports = data?.sports ?? [];
-    const leagueData = (sports[0] as Record<string, unknown>)?.leagues;
-    const leagues = (leagueData as unknown[]) ?? [];
-    const leagueObj = leagues[0] as Record<string, unknown> | undefined;
-    const teams = (leagueObj?.teams as unknown[]) ?? [];
+    const data = await this.fetchJson<unknown>(url, ctx);
+    const inventoryResult = TeamInventory.safeParse(data);
+    if (!inventoryResult.success) throw serviceUnavailable('ESPN returned an invalid team list.');
 
-    return teams.map((t) => {
-      const entry = t as Record<string, unknown>;
-      const team = entry.team as Record<string, unknown>;
-      const logos = (team.logos as unknown[]) ?? [];
-      const logo = (logos[0] as Record<string, unknown>)?.href;
+    return inventoryResult.data.sports[0].leagues[0].teams.map(({ team }) => {
+      const logo = team.logos?.[0]?.href;
       return {
-        id: `espn:${String(team.id ?? '')}`,
-        espnId: String(team.id ?? ''),
+        id: `espn:${team.id}`,
+        espnId: String(team.id),
         mlbId: null,
         tsdbId: null,
-        name: String(team.name ?? ''),
-        abbreviation: String(team.abbreviation ?? ''),
-        location: String(team.location ?? ''),
-        displayName: String(team.displayName ?? ''),
+        name: team.name ?? '',
+        abbreviation: team.abbreviation ?? '',
+        location: team.location ?? '',
+        displayName: team.displayName ?? '',
         league,
-        logoUrl: logo ? String(logo) : null,
+        logoUrl: logo || null,
         venueId: null,
         venueName: null,
         source: 'espn' as const,
@@ -363,13 +401,16 @@ export class EspnService {
     });
   }
 
-  /** Fetch team detail (metadata + links). */
+  /** Detail-only fields come from the team response, never from a standings lookup. */
   async getTeamDetail(
     sport: string,
     league: string,
     teamId: string,
     ctx: Context,
-  ): Promise<NormalizedTeam | null> {
+  ): Promise<
+    | (NormalizedTeam & { record: ReturnType<typeof teamRecord>; standingSummary: string | null })
+    | null
+  > {
     const url = `${ESPN_BASE}/apis/site/v2/sports/${sport}/${league}/teams/${teamId}`;
     ctx.log.debug('ESPN team detail fetch', { sport, league, teamId });
 
@@ -395,6 +436,8 @@ export class EspnService {
       logoUrl: logo ? String(logo) : null,
       venueId: venue?.id != null ? String(venue.id) : null,
       venueName: venue?.fullName != null ? String(venue.fullName) : null,
+      record: teamRecord(team.record),
+      standingSummary: summaryText.parse(team.standingSummary),
       source: 'espn' as const,
     };
   }
@@ -479,7 +522,7 @@ export class EspnService {
         const team = entry.team as Record<string, unknown> | undefined;
         const stats = (entry.stats as unknown[]) ?? [];
 
-        const statMap: Record<string, string> = {};
+        const overall = new Map<string, Record<string, unknown>>();
         let overallRecord: RegExpMatchArray | null = null;
         for (const stat of stats) {
           const s = stat as Record<string, unknown>;
@@ -489,11 +532,29 @@ export class EspnService {
               /^(\d+)-(\d+)(?:-\d+)?$/,
             );
           }
-          statMap[String(s.name ?? '')] = String(s.displayValue ?? s.value ?? '');
+          if (typeof s.name === 'string') overall.set(s.name, s);
         }
 
-        const position = Number(statMap.rank ?? statMap.playoffSeed);
+        const display = (name: string) => {
+          const stat = overall.get(name);
+          return stat && String(stat.displayValue ?? stat.value ?? '');
+        };
+        const total = (name: string) => {
+          const stat = overall.get(name);
+          return stat?.value ?? stat?.displayValue;
+        };
+        const position = Number(display('rank') ?? display('playoffSeed'));
+        const ties = display('ties');
+        const otLosses = display('otLosses');
+        const points = display('points');
         groupRows.push({
+          ...standingTotals({
+            gamesPlayed: total('gamesPlayed'),
+            pointsFor: total('pointsFor'),
+            pointsAgainst: total('pointsAgainst'),
+            pointDifferential: total('pointDifferential'),
+            clincher: overall.get('clincher')?.displayValue,
+          }),
           rank: Number.isInteger(position) && position > 0 ? position : null,
           group: c.name != null ? String(c.name) : null,
           team: {
@@ -501,19 +562,16 @@ export class EspnService {
             name: String(team?.displayName ?? ''),
             abbreviation: String(team?.abbreviation ?? ''),
           },
-          wins: Number(statMap.wins ?? overallRecord?.[1] ?? 0) || 0,
-          losses: Number(statMap.losses ?? overallRecord?.[2] ?? 0) || 0,
-          ties: statMap.ties != null ? Number(statMap.ties) : null,
-          overtimeLosses:
-            league === 'nhl' && statMap.otLosses != null ? Number(statMap.otLosses) : null,
+          wins: Number(display('wins') ?? overallRecord?.[1] ?? 0) || 0,
+          losses: Number(display('losses') ?? overallRecord?.[2] ?? 0) || 0,
+          ties: ties != null ? Number(ties) : null,
+          overtimeLosses: league === 'nhl' && otLosses != null ? Number(otLosses) : null,
           points:
-            (sport === 'soccer' || league === 'nhl') && statMap.points != null
-              ? Number(statMap.points)
-              : null,
-          winningPercentage: statMap.winPercent ?? statMap.winningPercentage ?? null,
+            (sport === 'soccer' || league === 'nhl') && points != null ? Number(points) : null,
+          winningPercentage: display('winPercent') ?? display('winningPercentage') ?? null,
           divisionRank: null,
-          streak: statMap.streak ?? null,
-          gamesBehind: statMap.gamesBehind ?? statMap.gamesBehindDivision ?? null,
+          streak: display('streak') ?? null,
+          gamesBehind: display('gamesBehind') ?? display('gamesBehindDivision') ?? null,
           source: 'espn' as const,
         });
       }

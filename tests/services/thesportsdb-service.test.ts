@@ -42,7 +42,7 @@ describe('TheSportsDbService', () => {
   );
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each([{ teams: null }, {}, { teams: [] }])('preserves empty teams %j', async (body) => {
+  it.each([{ teams: null }, { teams: [] }])('preserves empty teams %j', async (body) => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json(body));
     await expect(
       new TheSportsDbService().searchTeams('Sea & Sound', createMockContext()),
@@ -52,6 +52,18 @@ describe('TheSportsDbService', () => {
       expect.anything(),
     );
   });
+
+  it.each([{}, { teams: 'error' }, { teams: [{}] }])(
+    'rejects invalid team data %j',
+    async (body) => {
+      vi.mocked(fetch).mockImplementation(async () => Response.json(body));
+      const service = new TheSportsDbService();
+      await expect(service.searchTeams('Seattle', createMockContext())).rejects.toThrow(
+        'invalid team',
+      );
+      await expect(service.lookupTeam('1', createMockContext())).rejects.toThrow('invalid team');
+    },
+  );
 
   it.each([{ players: null }, {}, { players: [] }, { players: 'Invalid Player ID passed' }])(
     'preserves missing player %j',

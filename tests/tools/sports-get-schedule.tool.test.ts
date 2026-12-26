@@ -63,6 +63,7 @@ describe('sportsGetSchedule', () => {
   };
   const mockMlbSvc = {
     getTeams: vi.fn(),
+    getTeamSeasonSchedule: vi.fn(),
     getSchedule: vi.fn(),
     getScheduleRange: vi.fn(),
   };
@@ -210,6 +211,30 @@ describe('sportsGetSchedule', () => {
     expect(mockMlbSvc.getSchedule).toHaveBeenCalledWith(null, ctx);
     expect(mockMlbSvc.getScheduleRange).not.toHaveBeenCalled();
     expect(result.games).toHaveLength(0);
+  });
+
+  it('clamps a multi-season MLB schedule page and keeps the season scope with continuation', async () => {
+    mockMlbSvc.getTeams.mockResolvedValue([makeTeam({ mlbId: 136, abbreviation: 'SEA' })]);
+    mockMlbSvc.getTeamSeasonSchedule.mockResolvedValue({
+      scope: 'MLB regular season and postseason: 2026, 2027.',
+      games: Array.from({ length: 201 }, (_, i) =>
+        makeGame({ id: `mlb:${i + 100}`, source: 'mlbstats' }),
+      ),
+    });
+    const result = await runToolContract(sportsGetSchedule, {
+      league: 'mlb',
+      team_name: 'SEA',
+      limit: 300,
+    });
+    expect(result.structuredContent).toMatchObject({
+      effectiveLimit: 200,
+      totalReturned: 200,
+      availableGames: 201,
+      nextOffset: 200,
+    });
+    for (const value of ['2026, 2027', 'clamped', 'nextOffset', 'mlb:299'])
+      expect(JSON.stringify(result.content)).toContain(value);
+    expect(JSON.stringify(result.content)).not.toContain('mlb:300');
   });
 
   it('fetches an MLB league-wide paired date range', async () => {

@@ -3,7 +3,7 @@
  * @module services/thesportsdb/thesportsdb-service
  */
 
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import {
   McpError,
@@ -17,6 +17,12 @@ import { getServerConfig } from '../../config/server-config.js';
 import type { NormalizedPlayer, NormalizedTeam } from '../types.js';
 
 const TSDB_BASE = 'https://www.thesportsdb.com/api/v1/json';
+
+const TeamResponse = z.object({
+  teams: z
+    .array(z.looseObject({ idTeam: z.union([z.string().trim().min(1), z.int().positive()]) }))
+    .nullable(),
+});
 
 export class TheSportsDbService {
   private get baseUrl(): string {
@@ -96,15 +102,19 @@ export class TheSportsDbService {
     );
   }
 
-  /** Search for teams by name. Returns null results for null teams field. */
-  async searchTeams(name: string, ctx: Context): Promise<NormalizedTeam[]> {
+  /** The provider explicitly returns teams: null on a miss. A missing list is not a miss. */
+  private async fetchTeams(url: string, ctx: Context) {
+    const result = TeamResponse.safeParse(await this.fetchJson<unknown>(url, ctx));
+    if (!result.success) throw serviceUnavailable('TheSportsDB returned an invalid team list.');
+    return (result.data.teams ?? []).map((team) => this.normalizeTeam(team));
+  }
+
+  /** Search for teams by name. */
+  searchTeams(name: string, ctx: Context): Promise<NormalizedTeam[]> {
     const url = `${this.baseUrl}/searchteams.php?t=${encodeURIComponent(name)}`;
     ctx.log.debug('TSDB team search', { name });
 
-    const data = await this.fetchJson<{ teams?: unknown[] | null }>(url, ctx);
-    if (!data.teams) return [];
-
-    return data.teams.map((t) => this.normalizeTeam(t as Record<string, unknown>));
+    return this.fetchTeams(url, ctx);
   }
 
   /** Lookup a team by its TSDB ID. */
@@ -112,9 +122,7 @@ export class TheSportsDbService {
     const url = `${this.baseUrl}/lookupteam.php?id=${encodeURIComponent(tsdbId)}`;
     ctx.log.debug('TSDB team lookup', { tsdbId });
 
-    const data = await this.fetchJson<{ teams?: unknown[] | null }>(url, ctx);
-    if (!data.teams || data.teams.length === 0) return null;
-    return this.normalizeTeam(data.teams[0] as Record<string, unknown>);
+    return (await this.fetchTeams(url, ctx))[0] ?? null;
   }
 
   private normalizeTeam(t: Record<string, unknown>): NormalizedTeam {

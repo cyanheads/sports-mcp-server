@@ -98,17 +98,23 @@ describe('sportsGetTeam', () => {
   });
   it('delivers active roster positions, missing jerseys, and venue on both surfaces', async () => {
     mockEspnSvc.getTeams.mockResolvedValue([makeTeam()]);
-    mockEspnSvc.getTeamDetail.mockResolvedValue(makeTeam());
+    const detail = {
+      record: { overall: '9-5', home: '6-2', road: '3-3' },
+      standingSummary: '2nd in NFC West',
+    };
+    mockEspnSvc.getTeamDetail.mockResolvedValue({ ...makeTeam(), ...detail });
     mockEspnSvc.getTeamRoster.mockResolvedValue([
       { name: 'Active Player', position: 'QB', jersey: null },
     ]);
     mockEspnSvc.getTeamSchedule.mockResolvedValue([]);
     const result = await runToolContract(sportsGetTeam, { league: 'nfl', team_name: 'Seahawks' });
     expect(result.structuredContent).toMatchObject({
-      team: { venueName: 'Lumen Field' },
+      team: { venueName: 'Lumen Field', ...detail },
       roster: [{ name: 'Active Player', position: 'QB', jersey: null }],
     });
     for (const value of ['Active Player', 'QB', 'Lumen Field'])
+      expect(JSON.stringify(result.content)).toContain(value);
+    for (const value of ['9-5', '6-2', '3-3', '2nd in NFC West'])
       expect(JSON.stringify(result.content)).toContain(value);
   });
 
@@ -125,6 +131,25 @@ describe('sportsGetTeam', () => {
     });
   });
 
+  it('retains inventory venue and roster when the ESPN detail is absent', async () => {
+    mockEspnSvc.getTeams.mockResolvedValue([makeTeam()]);
+    mockEspnSvc.getTeamDetail.mockResolvedValue(null);
+    mockEspnSvc.getTeamRoster.mockResolvedValue([
+      { name: 'Active Player', position: 'QB', jersey: null },
+    ]);
+    mockEspnSvc.getTeamSchedule.mockResolvedValue([]);
+    const result = await runToolContract(sportsGetTeam, { league: 'nfl', team_name: 'SEA' });
+    expect(result.structuredContent).toMatchObject({
+      team: { venueName: 'Lumen Field' },
+      roster: [{ name: 'Active Player' }],
+    });
+    expect(JSON.stringify(result.content)).toContain('Lumen Field');
+    expect(result.structuredContent).toMatchObject({
+      team: { record: null, standingSummary: null },
+    });
+    expect(JSON.stringify(result.content)).toContain('Record:** N/A');
+  });
+
   it('formats output completely', () => {
     const result = {
       team: {
@@ -139,6 +164,8 @@ describe('sportsGetTeam', () => {
         league: 'nfl',
         logoUrl: null,
         venueName: 'Lumen Field',
+        record: null,
+        standingSummary: null,
         source: 'espn' as const,
       },
       roster: [{ name: 'Geno Smith', position: 'QB', jersey: '7' }],

@@ -252,6 +252,63 @@ describe('EspnService team metadata and active rosters', () => {
       svc.getTeamDetail('football', 'nfl', '26', createMockContext()),
     ).resolves.toMatchObject({ venueId: '3673', venueName: 'Lumen Field' });
   });
+  it('selects usable ESPN record splits by type and preserves the source competition', async () => {
+    stubFetch({
+      team: {
+        id: '359',
+        standingSummary: '1st in English Premier League',
+        record: {
+          items: [
+            null,
+            { type: 'conference', summary: '9-9' },
+            { type: 'home', summary: 4 },
+            { type: 'road', summary: '1-2-0' },
+            { type: 'total', summary: '  ' },
+            { type: 'total', summary: '3-2-1' },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('soccer', 'uefa.champions', '359', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '3-2-1', home: null, road: '1-2-0' },
+      standingSummary: '1st in English Premier League',
+    });
+  });
+  it.each([
+    { items: null },
+    { items: {} },
+    {
+      items: [
+        { type: 'total', summary: '' },
+        { type: 'league', summary: '8-2' },
+      ],
+    },
+  ])('keeps standings independently of sparse records %j', async (record) => {
+    stubFetch({ team: { id: '26', standingSummary: '2nd in NFC West', record } });
+    await expect(
+      svc.getTeamDetail('football', 'nfl', '26', createMockContext()),
+    ).resolves.toMatchObject({
+      record: null,
+      standingSummary: '2nd in NFC West',
+    });
+  });
+  it('retains a lone home record without a standing', async () => {
+    stubFetch({
+      team: {
+        id: '26',
+        standingSummary: ' ',
+        record: { items: [{ type: 'home', summary: '6-2' }] },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('football', 'nfl', '26', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: null, home: '6-2', road: null },
+      standingSummary: null,
+    });
+  });
   it('preserves missing team and empty roster behavior', async () => {
     stubFetch({});
     await expect(
@@ -298,6 +355,81 @@ describe('EspnService standings', () => {
       { name: 'losses', type: 'losses', value: 1 },
     ],
   };
+  it('keeps the NBA record independent of scoring and split stats', async () => {
+    stubFetch({
+      standings: {
+        entries: [
+          {
+            ...entry,
+            stats: [
+              ...entry.stats,
+              { name: 'points', value: 19 },
+              { name: 'differential', value: 8.2 },
+              { name: 'losses', type: 'home_losses', value: 0 },
+            ],
+          },
+        ],
+      },
+    });
+    const rows = await svc.getStandings('basketball', 'nba', null, createMockContext());
+    expect(rows).toMatchObject([{ wins: 5, losses: 1, points: null }]);
+  });
+  it('reads only overall scoring totals and the displayed clincher across nested groups', async () => {
+    const stats = [
+      { name: 'pointsFor', value: 9657, displayValue: '9,657' },
+      { name: 'pointsAgainst', value: 8988 },
+      { name: 'pointDifferential', value: 669, displayValue: '+669' },
+      { name: 'differential', value: 8.2 },
+      { name: 'clincher', value: 3, displayValue: 'xp' },
+      { name: 'pointDifferential', type: 'home_pointdifferential', value: 0 },
+      { name: 'gamesPlayed', type: 'homerecord_gamesplayed', value: 41 },
+    ];
+    const entries = [
+      { ...entry, stats },
+      {
+        ...entry,
+        stats: [
+          { name: 'gamesPlayed', value: 0 },
+          { name: 'pointDifferential', displayValue: '-216' },
+          { name: 'clincher', displayValue: '*' },
+        ],
+      },
+      {
+        ...entry,
+        stats: [
+          { name: 'pointsFor', displayValue: '' },
+          { name: 'clincher', value: 3 },
+          { name: 'differential', value: 2.5 },
+        ],
+      },
+    ];
+    stubFetch({ children: [{ children: [{ standings: { entries } }] }] });
+    const rows = await svc.getStandings('basketball', 'nba', null, createMockContext());
+    expect(rows).toMatchObject([
+      {
+        gamesPlayed: null,
+        pointsFor: 9657,
+        pointsAgainst: 8988,
+        pointDifferential: 669,
+        clincher: 'xp',
+        points: null,
+      },
+      {
+        gamesPlayed: 0,
+        pointsFor: null,
+        pointsAgainst: null,
+        pointDifferential: -216,
+        clincher: '*',
+      },
+      {
+        gamesPlayed: null,
+        pointsFor: null,
+        pointsAgainst: null,
+        pointDifferential: null,
+        clincher: null,
+      },
+    ]);
+  });
   it('uses the provider default type and traverses nested ranking groups', async () => {
     vi.mocked(fetch).mockClear();
     stubFetch({

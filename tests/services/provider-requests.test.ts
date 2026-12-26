@@ -31,7 +31,7 @@ const cases = [
   { name: 'MLB', call: (ctx: Context) => new mlbModule.MlbService().getSchedule(null, ctx) },
   { name: 'TSDB', call: (ctx: Context) => new TheSportsDbService().searchTeams('Seattle', ctx) },
   {
-    name: 'inline schedule',
+    name: 'season schedule',
     call: (ctx: Context) =>
       sportsGetSchedule.handler(
         { league: 'mlb', team_name: 'Mariners' },
@@ -39,7 +39,7 @@ const cases = [
       ),
   },
   {
-    name: 'inline team',
+    name: 'season team',
     call: (ctx: Context) =>
       sportsGetTeam.handler(
         { league: 'mlb', team_name: 'Mariners' },
@@ -58,7 +58,7 @@ function installFetch(
     'fetch',
     vi.fn((url: string | URL | Request, init?: RequestInit) => {
       const address = String(url);
-      if (name.startsWith('inline')) {
+      if (name.startsWith('season')) {
         if (address.includes('/teams?sportId='))
           return Promise.resolve(
             Response.json({
@@ -68,8 +68,6 @@ function installFetch(
             }),
           );
         if (address.includes('/roster?')) return Promise.resolve(Response.json({ roster: [] }));
-        if (address.includes('/schedule?') && !address.includes('teamId='))
-          return Promise.resolve(Response.json({ dates: [] }));
       }
       if (!init?.signal) throw new Error('Missing fetch signal');
       return target(init.signal);
@@ -118,12 +116,38 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function successfulRead(name: string) {
+  if (name === 'TSDB') return Response.json({ teams: null });
+  if (!name.startsWith('season')) return Response.json({});
+  return Response.json({
+    dates: [
+      {
+        date: '2026-07-01',
+        games: [
+          {
+            gamePk: 1,
+            gameDate: '2020-07-01T19:00:00Z',
+            gameType: 'R',
+            status: { abstractGameState: 'Final' },
+          },
+          {
+            gamePk: 2,
+            gameDate: '2099-07-01T19:00:00Z',
+            gameType: 'R',
+            status: { abstractGameState: 'Preview' },
+          },
+        ],
+      },
+    ],
+  });
+}
+
 describe.each(cases)('$name request boundary', ({ name, call }) => {
   it.each([400, 503])(
     'retries an attempt timeout while reading an HTTP %i body',
     async (status) => {
       const caller = new AbortController();
-      const target = installFetch(name, () => Response.json({}));
+      const target = installFetch(name, () => successfulRead(name));
       target.mockImplementationOnce((signal) => stalled(signal, 'body', status));
       const outcome = call(createMockContext({ signal: caller.signal })).catch(
         (error: unknown) => error,
@@ -142,7 +166,7 @@ describe.each(cases)('$name request boundary', ({ name, call }) => {
   it.each(['<!DOCTYPE html><html>temporary</html>', 'temporarily not JSON'])(
     'retries a non-JSON success body before returning valid JSON',
     async (body) => {
-      const target = installFetch(name, () => Response.json({}));
+      const target = installFetch(name, () => successfulRead(name));
       target.mockImplementationOnce(() => new Response(body));
       const outcome = call(createMockContext());
       await vi.runAllTimersAsync();
@@ -313,6 +337,140 @@ describe.each(cases)('$name request boundary', ({ name, call }) => {
       data: { retryAfter: '29', status: 429 },
     });
     expect(target).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe.each([sportsGetTeam, sportsGetSchedule])('$name MLB season recovery', (definition) => {
+  const input = { league: 'mlb', team_name: 'Mariners' };
+  it.each([400, 422, 200])(
+    'keeps current games when the adjacent read fails with HTTP %i',
+    async (status) => {
+      vi.setSystemTime(new Date('2026-12-25T00:00:00Z'));
+      const target = installFetch('season', () =>
+        Response.json(
+          {
+            dates: [
+              {
+                date: '2027-04-03',
+                games: [
+                  {
+                    gamePk: 51,
+                    gameType: 'R',
+                    gameDate: '2027-04-03T13:00:00Z',
+                    status: { abstractGameState: 'Unknown' },
+                  },
+                ],
+              },
+            ],
+          },
+          { status },
+        ),
+      );
+      target.mockImplementationOnce(() =>
+        Response.json({
+          dates: [
+            {
+              date: '2026-09-26',
+              games: [
+                {
+                  gamePk: 42,
+                  gameType: 'D',
+                  gameDate: '2026-09-27T01:00:00Z',
+                  status: { abstractGameState: 'Final' },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const result = await runToolContract(definition, input);
+      expect(result.structuredContent).toMatchObject({
+        unavailableSeasons: [2027],
+        [definition.name === 'sports_get_team' ? 'recentResults' : 'games']: [{ id: 'mlb:42' }],
+      });
+      expect(JSON.stringify(result.content)).toContain('2027 (unavailable)');
+      expect(JSON.stringify(result.content)).not.toContain('mlb:51');
+      expect(target).toHaveBeenCalledTimes(2);
+    },
+  );
+  it('retains results when an adjacent schedule stalls after a slow primary season', async () => {
+    vi.setSystemTime(new Date('2026-12-25T00:00:00Z'));
+    const target = installFetch('season', (signal) => stalled(signal, 'body'));
+    target
+      .mockImplementationOnce(
+        () => new Response('limited', { status: 429, headers: { 'Retry-After': '25' } }),
+      )
+      .mockImplementationOnce(() =>
+        Response.json({
+          dates: [
+            {
+              date: '2026-09-26',
+              games: [
+                {
+                  gamePk: 42,
+                  gameType: 'D',
+                  gameDate: '2026-09-27T01:00:00Z',
+                  status: { abstractGameState: 'Final' },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+    let settled = false;
+    const pending = runToolContract(definition, input).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(50_001);
+    const withinBudget = settled;
+    await vi.runAllTimersAsync();
+    const result = await pending;
+    expect(withinBudget).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      unavailableSeasons: [2027],
+      [definition.name === 'sports_get_team' ? 'recentResults' : 'games']: [{ id: 'mlb:42' }],
+    });
+    expect(JSON.stringify(result.content)).toContain('mlb:42');
+    expect(JSON.stringify(result.content)).toContain('2027 (unavailable)');
+  });
+  it('reports an invalid primary response as unavailable instead of returning empty lists', async () => {
+    const target = installFetch('season', () => Response.json({ dates: [{}] }));
+    const result = await runToolContract(definition, input);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.ServiceUnavailable },
+    });
+    expect(JSON.stringify(result.content)).toContain('invalid season schedule');
+    expect(target).toHaveBeenCalledTimes(1);
+  });
+  it('discloses a missing season independently of a verified empty one', async () => {
+    vi.setSystemTime(new Date('2026-01-01T01:00:00Z'));
+    const target = installFetch('season', () => Response.json({ dates: [] }));
+    target
+      .mockImplementationOnce(() => Response.json({ dates: [] }))
+      .mockImplementationOnce(() => Response.json({ message: 'not a schedule' }));
+    const result = await runToolContract(definition, input);
+    expect(result.structuredContent).toMatchObject({
+      scope: expect.stringMatching(/2025 \(unavailable\).*2026 \(empty\).*2027 \(empty\)/),
+      unavailableSeasons: [2025],
+    });
+    expect(JSON.stringify(result.content)).toContain('unavailable');
+    expect(JSON.stringify(result.content)).toContain('Retry');
+    expect(JSON.stringify(result.content)).not.toContain('not a schedule');
+  });
+  it('aborts both adjacent reads on caller cancellation', async () => {
+    const caller = new AbortController();
+    const target = installFetch('season', (signal) => stalled(signal, 'headers'));
+    target.mockImplementationOnce(() => Response.json({ dates: [] }));
+    const pending = runToolContract(definition, input, { context: { signal: caller.signal } });
+    await vi.advanceTimersByTimeAsync(1);
+    caller.abort();
+    const result = await pending;
+    expect(target).toHaveBeenCalledTimes(3);
+    expect(target.mock.calls.slice(1).every(([signal]) => signal.aborted)).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.RequestCancelled },
+    });
+    expect(JSON.stringify(result.content)).toMatch(/cancel/i);
   });
 });
 

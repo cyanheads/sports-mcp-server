@@ -22,6 +22,11 @@ function makeStanding(overrides: Partial<NormalizedStanding> = {}): NormalizedSt
   return {
     rank: 1,
     group: null,
+    gamesPlayed: null,
+    pointsFor: null,
+    pointsAgainst: null,
+    pointDifferential: null,
+    clincher: null,
     overtimeLosses: null,
     team: { id: 'espn:3', name: 'Kansas City Chiefs', abbreviation: 'KC' },
     wins: 14,
@@ -60,6 +65,32 @@ describe('sportsGetStandings', () => {
     expect(result.source).toBe('espn');
     expect(mockEspnSvc.getStandings).toHaveBeenCalledWith('football', 'nfl', null, ctx);
   });
+  it.each(['epl', 'nhl', 'mlb'])(
+    'renders %s scoring totals and provider markers on a continuation',
+    async (league) => {
+      const stats = {
+        gamesPlayed: 16,
+        pointsFor: 0,
+        pointsAgainst: 14,
+        pointDifferential: -14,
+        clincher: 'pb',
+      };
+      const service = league === 'mlb' ? mockMlbSvc : mockEspnSvc;
+      service.getStandings.mockResolvedValue([
+        makeStanding(),
+        makeStanding({ ...stats, source: league === 'mlb' ? 'mlbstats' : 'espn' }),
+      ]);
+      const result = await runToolContract(sportsGetStandings, { league, limit: 1, offset: 1 });
+      expect(result.structuredContent).toMatchObject({
+        standings: [stats],
+        totalReturned: 1,
+        truncated: false,
+      });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining('GP:16 | for:0 | against:14 | diff:-14 | clincher:pb'),
+      });
+    },
+  );
   it('preserves unknown rank on both callable surfaces', async () => {
     mockEspnSvc.getStandings.mockResolvedValue([makeStanding({ rank: null, group: 'Group' })]);
     const result = await runToolContract(sportsGetStandings, { league: 'nfl' });

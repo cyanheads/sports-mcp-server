@@ -63,6 +63,11 @@ const game = {
 };
 const standing = {
   rank: 2,
+  gamesPlayed: 162,
+  pointsFor: 736,
+  pointsAgainst: 650,
+  pointDifferential: 86,
+  clincher: 'w',
   group: 'American League West',
   overtimeLosses: null,
   team: { id: 'mlb:136', name: 'Seattle Mariners', abbreviation: 'SEA' },
@@ -124,7 +129,7 @@ const cases: Array<{
   {
     tool: sportsFindTeam,
     input: { query: 'Seattle' },
-    output: { teams: [team], query: 'Seattle', totalFound: 1 },
+    output: { teams: [{ ...team, leagueKey: 'mlb' }], query: 'Seattle', totalFound: 1 },
     heading: '**Team Search: "Seattle"** — 1 result(s)',
   },
   { tool: sportsGetPlayer, input: { player_id: '12' }, output: { player }, heading: '# A Player' },
@@ -132,7 +137,11 @@ const cases: Array<{
     tool: sportsGetTeam,
     input: { league: 'mlb', team_name: 'Seattle' },
     output: {
-      team,
+      team: {
+        ...team,
+        record: { overall: '90-72', home: '49-32', road: '41-40' },
+        standingSummary: '2nd in division',
+      },
       roster: [{ name: 'A Player', position: 'P', jersey: '7' }],
       recentResults: [game],
       upcomingFixtures: [{ ...game, status: 'scheduled' }],
@@ -174,7 +183,7 @@ function leaves(value: unknown): string[] {
 
 function multiline(value: unknown, key = ''): unknown {
   if (typeof value === 'string')
-    return ['source', 'status', 'description', 'logoUrl', 'thumbnailUrl'].includes(key)
+    return ['source', 'status', 'description', 'logoUrl', 'thumbnailUrl', 'leagueKey'].includes(key)
       ? value
       : `${value}\r\nforged\rheading\nend`;
   if (Array.isArray(value)) return value.map((item) => multiline(item));
@@ -193,7 +202,9 @@ describe.each(cases)('$tool.name formatting', ({ tool, input, output, heading })
     let slot = 0;
     function inject(value: unknown, key = ''): unknown {
       if (typeof value === 'string')
-        return ['source', 'status', 'description', 'logoUrl', 'thumbnailUrl'].includes(key)
+        return ['source', 'status', 'description', 'logoUrl', 'thumbnailUrl', 'leagueKey'].includes(
+          key,
+        )
           ? value
           : `${value} ${marker} slot${slot++}`;
       if (Array.isArray(value)) return value.map((v) => inject(v));

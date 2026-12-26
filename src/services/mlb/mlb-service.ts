@@ -3,22 +3,62 @@
  * @module services/mlb/mlb-service
  */
 
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import {
   JsonRpcErrorCode,
   McpError,
   notFound,
   serviceUnavailable,
+  timeout,
 } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { withRetry } from '@cyanheads/mcp-ts-core/utils';
 import { fetchProviderText } from '../fetch-provider-text.js';
 import { rethrowTerminalProviderError, unavailableSource } from '../provider-errors.js';
+import { standingTotals } from '../standing-totals.js';
 import type { GameDetail, NormalizedGame, NormalizedStanding, NormalizedTeam } from '../types.js';
 import { normalizeMlbGameDetail } from './mlb-game-detail.js';
 
 const MLB_BASE = 'https://statsapi.mlb.com/api/v1';
+
+const seasonTypes = ['R', 'F', 'D', 'L', 'W'];
+const scheduleFields =
+  'dates,date,games,gamePk,gameType,gameDate,status,abstractGameState,detailedState,teams,home,away,team,id,name,abbreviation,teamCode,score,linescore,currentInning,inningHalf,venue';
+const SeasonSchedule = z.object({
+  dates: z.array(
+    z.object({
+      date: z.string().min(1),
+      games: z.array(
+        z.looseObject({
+          gamePk: z.int().positive(),
+          gameDate: z.iso.datetime(),
+          gameType: z.string().min(1),
+          status: z.object({
+            abstractGameState: z.enum(['Preview', 'Live', 'Final']),
+            detailedState: z.string().nullish(),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+
+const TeamInventory = z.object({
+  teams: z.array(
+    z.object({
+      id: z.int().positive(),
+      name: z.string().nullish(),
+      teamName: z.string().nullish(),
+      abbreviation: z.string().nullish(),
+      locationName: z.string().nullish(),
+      franchiseName: z.string().nullish(),
+      venue: z
+        .object({ id: z.union([z.number(), z.string()]).nullish(), name: z.string().nullish() })
+        .nullish(),
+    }),
+  ),
+});
 
 /** Maps MLB abstractGameState to normalized status. */
 function mapMlbStatus(abstractState: string, detailedState: string): NormalizedGame['status'] {
@@ -64,7 +104,11 @@ export class MlbService {
     return normalizeMlbGameDetail(data, gamePk);
   }
 
-  private fetchJson<T>(url: string, ctx: Context): Promise<T> {
+  private fetchJson<T>(url: string, ctx: Context, startedAtMs?: number): Promise<T> {
+    // Share 50 seconds across inventory, roster and season reads, including retry backoffs.
+    const deadlineMs =
+      startedAtMs == null ? 30_000 : Math.min(30_000, startedAtMs + 50_000 - Date.now());
+    if (deadlineMs <= 0) throw timeout('MLB team request deadline exceeded.');
     return withRetry(
       async (attempt) => {
         const text = await fetchProviderText(url, ctx, attempt);
@@ -81,7 +125,7 @@ export class MlbService {
         operation: 'MlbService.fetchJson',
         baseDelayMs: 1000,
         signal: ctx.signal,
-        deadlineMs: 30_000,
+        deadlineMs,
       },
     );
   }
@@ -116,9 +160,63 @@ export class MlbService {
     );
   }
 
+  /** Query adjacent seasons only for missing sides of the current UTC year's schedule. */
+  async getTeamSeasonSchedule(teamId: number, ctx: Context, startedAtMs: number) {
+    const year = new Date(startedAtMs).getUTCFullYear();
+    const read = async (season: number) => {
+      const url = `${MLB_BASE}/schedule?sportId=1&teamId=${teamId}&season=${season}&gameType=${seasonTypes.join(',')}&hydrate=team,linescore&fields=${scheduleFields}`;
+      const parsed = SeasonSchedule.safeParse(await this.fetchJson<unknown>(url, ctx, startedAtMs));
+      if (!parsed.success) throw serviceUnavailable('MLB returned an invalid season schedule.');
+      for (const day of parsed.data.dates)
+        day.games = day.games.filter((game) => seasonTypes.includes(game.gameType));
+      return { season, games: this.normalizeSchedule(parsed.data.dates) };
+    };
+    const current = await read(year);
+    const adjacent: number[] = [];
+    if (!current.games.some((game) => game.status === 'final')) adjacent.push(year - 1);
+    if (
+      !current.games.some(
+        (game) => game.status === 'scheduled' && Date.parse(game.startTimeUtc) >= startedAtMs,
+      )
+    )
+      adjacent.push(year + 1);
+    const extra = await Promise.all(
+      adjacent.map(async (season) => {
+        try {
+          return await read(season);
+        } catch (error) {
+          if (!(error instanceof McpError)) throw error;
+          // Both season and team ID come from the service, so an adjacent HTTP rejection cannot be corrected by the caller.
+          if (ctx.signal.aborted || (error.data?.status !== 400 && error.data?.status !== 422))
+            rethrowTerminalProviderError(error, ctx);
+          return { season, games: null };
+        }
+      }),
+    );
+    const unavailableSeasons = extra.filter((row) => !row.games).map((row) => row.season);
+    const seasons = [...extra, current];
+    // The current season wins when a game is listed more than once.
+    const games = new Map<string, NormalizedGame>();
+    for (const row of seasons) for (const game of row.games ?? []) games.set(game.id, game);
+    const labels = seasons
+      .sort((a, b) => a.season - b.season)
+      .map(
+        (row) =>
+          `${row.season}${!row.games ? ' (unavailable)' : row.games.length ? '' : ' (empty)'}`,
+      );
+    return {
+      games: [...games.values()],
+      scope: `MLB regular season and postseason: ${labels.join(', ')}.${unavailableSeasons.length ? ' Partial schedule. Retry later for unavailable seasons.' : ''}`,
+      ...(unavailableSeasons.length ? { unavailableSeasons } : {}),
+    };
+  }
+
   private async fetchSchedule(url: string, ctx: Context): Promise<NormalizedGame[]> {
     const data = await this.fetchJson<{ dates?: unknown[] }>(url, ctx);
-    const dates = data?.dates ?? [];
+    return this.normalizeSchedule(data?.dates ?? []);
+  }
+
+  private normalizeSchedule(dates: unknown[]): NormalizedGame[] {
     const games: NormalizedGame[] = [];
 
     for (const d of dates) {
@@ -186,33 +284,25 @@ export class MlbService {
     const url = `${MLB_BASE}/teams?sportId=1${seasonParam}`;
     ctx.log.debug('MLB teams fetch', { season });
 
-    const data = await this.fetchJson<{ teams?: unknown[] }>(url, ctx);
-    const teams = data?.teams ?? [];
+    const data = await this.fetchJson<unknown>(url, ctx);
+    const inventory = TeamInventory.safeParse(data);
+    if (!inventory.success) throw serviceUnavailable('MLB StatsAPI returned an invalid team list.');
 
-    return teams.map((t) => {
-      const team = t as Record<string, unknown>;
-      return {
-        id: `mlb:${String(team.id ?? '')}`,
-        espnId: null,
-        mlbId: typeof team.id === 'number' ? team.id : null,
-        tsdbId: null,
-        name: String(team.teamName ?? team.name ?? ''),
-        abbreviation: String(team.abbreviation ?? ''),
-        location: String(team.locationName ?? team.franchiseName ?? ''),
-        displayName: String(team.name ?? ''),
-        league: 'mlb',
-        logoUrl: null,
-        venueId:
-          (team.venue as Record<string, unknown>)?.id != null
-            ? String((team.venue as Record<string, unknown>).id)
-            : null,
-        venueName:
-          (team.venue as Record<string, unknown>)?.name != null
-            ? String((team.venue as Record<string, unknown>).name)
-            : null,
-        source: 'mlbstats' as const,
-      };
-    });
+    return inventory.data.teams.map((team) => ({
+      id: `mlb:${team.id}`,
+      espnId: null,
+      mlbId: team.id,
+      tsdbId: null,
+      name: team.teamName ?? team.name ?? '',
+      abbreviation: team.abbreviation ?? '',
+      location: team.locationName ?? team.franchiseName ?? '',
+      displayName: team.name ?? '',
+      league: 'mlb',
+      logoUrl: null,
+      venueId: team.venue?.id != null ? String(team.venue.id) : null,
+      venueName: team.venue?.name ?? null,
+      source: 'mlbstats' as const,
+    }));
   }
 
   /** Fetch standings for a season (defaults to current year). */
@@ -223,25 +313,20 @@ export class MlbService {
 
     // Fetch teams in parallel to build an id→abbreviation map.
     // The standings endpoint omits team abbreviation; the teams endpoint has it.
-    const [data, teamsData] = await Promise.all([
+    const [data, teams] = await Promise.all([
       this.fetchJson<{ records?: unknown[] }>(url, ctx),
-      this.fetchJson<{ teams?: unknown[] }>(`${MLB_BASE}/teams?sportId=1&season=${yr}`, ctx).catch(
-        (error: unknown) => {
-          rethrowTerminalProviderError(error, ctx);
-          ctx.enrich({
-            unavailableSources: [unavailableSource('mlbstats', 'standings_team_metadata')],
-          });
-          return { teams: [] as unknown[] };
-        },
-      ),
+      this.getTeams(yr, ctx).catch((error: unknown) => {
+        rethrowTerminalProviderError(error, ctx);
+        ctx.enrich({
+          unavailableSources: [unavailableSource('mlbstats', 'standings_team_metadata')],
+        });
+        return [];
+      }),
     ]);
 
     const abbrevMap = new Map<string, string>();
-    for (const t of teamsData?.teams ?? []) {
-      const team = t as Record<string, unknown>;
-      if (team.id != null && team.abbreviation != null) {
-        abbrevMap.set(String(team.id), String(team.abbreviation));
-      }
+    for (const team of teams) {
+      if (team.abbreviation) abbrevMap.set(String(team.mlbId), team.abbreviation);
     }
 
     const records = data?.records ?? [];
@@ -262,6 +347,13 @@ export class MlbService {
             ? Number(t.divisionRank)
             : Number.NaN;
         groupRows.push({
+          ...standingTotals({
+            gamesPlayed: t.gamesPlayed,
+            pointsFor: t.runsScored,
+            pointsAgainst: t.runsAllowed,
+            pointDifferential: t.runDifferential,
+            clincher: t.clinchIndicator,
+          }),
           group: (record.division as { name?: string } | undefined)?.name ?? null,
           overtimeLosses: null,
           rank: Number.isInteger(position) && position > 0 ? position : null,
@@ -296,12 +388,13 @@ export class MlbService {
     teamId: number,
     season: string | null,
     ctx: Context,
+    startedAtMs: number,
   ): Promise<Array<{ name: string; position: string; jerseyNumber: string | null }>> {
     const seasonParam = season ? `&season=${season}` : '';
     const url = `${MLB_BASE}/teams/${teamId}/roster?rosterType=active${seasonParam}`;
     ctx.log.debug('MLB roster fetch', { teamId, season });
 
-    const data = await this.fetchJson<{ roster?: unknown[] }>(url, ctx);
+    const data = await this.fetchJson<{ roster?: unknown[] }>(url, ctx, startedAtMs);
     const roster = data?.roster ?? [];
 
     return roster.map((p) => {

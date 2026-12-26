@@ -92,12 +92,17 @@ export interface NormalizedTeam {
 
 /** A normalized standings entry for a team in a league. */
 export interface NormalizedStanding {
+  clincher: string | null;
   divisionRank: string | null;
   gamesBehind: string | null;
+  gamesPlayed: number | null;
   group: string | null;
   losses: number;
   overtimeLosses: number | null;
+  pointDifferential: number | null;
   points: number | null;
+  pointsAgainst: number | null;
+  pointsFor: number | null;
   rank: number | null;
   source: 'espn' | 'mlbstats';
   streak: string | null;
@@ -126,17 +131,42 @@ export interface NormalizedPlayer {
 
 /** League routing table — maps league enum values to ESPN/MLB routing info. */
 export const LEAGUE_ROUTES: Record<string, LeagueRoute> = {
-  nfl: { espnSport: 'football', espnLeague: 'nfl', mlbLeagueId: null },
-  nba: { espnSport: 'basketball', espnLeague: 'nba', mlbLeagueId: null },
-  mlb: { espnSport: 'baseball', espnLeague: 'mlb', mlbLeagueId: [103, 104] },
-  nhl: { espnSport: 'hockey', espnLeague: 'nhl', mlbLeagueId: null },
+  nfl: {
+    espnSport: 'football',
+    espnLeague: 'nfl',
+    mlbLeagueId: null,
+    theSportsDbLeagueAliases: ['National Football League'],
+  },
+  nba: {
+    espnSport: 'basketball',
+    espnLeague: 'nba',
+    mlbLeagueId: null,
+    theSportsDbLeagueAliases: ['National Basketball Association'],
+  },
+  mlb: {
+    espnSport: 'baseball',
+    espnLeague: 'mlb',
+    mlbLeagueId: [103, 104],
+    theSportsDbLeagueAliases: ['Major League Baseball'],
+  },
+  nhl: {
+    espnSport: 'hockey',
+    espnLeague: 'nhl',
+    mlbLeagueId: null,
+    theSportsDbLeagueAliases: ['National Hockey League'],
+  },
   epl: {
     espnSport: 'soccer',
     espnLeague: 'eng.1',
     mlbLeagueId: null,
     theSportsDbLeagueAliases: ['English Premier League'],
   },
-  mls: { espnSport: 'soccer', espnLeague: 'usa.1', mlbLeagueId: null },
+  mls: {
+    espnSport: 'soccer',
+    espnLeague: 'usa.1',
+    mlbLeagueId: null,
+    theSportsDbLeagueAliases: ['Major League Soccer', 'American Major League Soccer'],
+  },
   laliga: {
     espnSport: 'soccer',
     espnLeague: 'esp.1',

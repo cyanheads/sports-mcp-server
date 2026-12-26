@@ -56,6 +56,7 @@ describe('sportsFindTeam', () => {
   beforeEach(() => {
     config.theSportsDbApiKey = '123';
     vi.clearAllMocks();
+    mockEspnSvc.getTeams.mockResolvedValue([]);
     vi.mocked(getEspnService).mockReturnValue(mockEspnSvc as ReturnType<typeof getEspnService>);
     vi.mocked(getMlbService).mockReturnValue(mockMlbSvc as ReturnType<typeof getMlbService>);
     vi.mocked(getTheSportsDbService).mockReturnValue(
@@ -248,7 +249,7 @@ describe('sportsFindTeam', () => {
 
   it('merges ESPN espnId into TSDB record when both sources return the same team', async () => {
     // TSDB finds team but with no espnId; ESPN finds same team with espnId populated.
-    // TSDB league field must contain 'epl' so it passes the league filter.
+    // The abbreviation and full provider league label identify the same competition.
     const tsdbTeam = makeTeam({
       id: 'tsdb:133604',
       espnId: null,
@@ -388,6 +389,7 @@ describe('sportsFindTeam', () => {
           location: 'London',
           displayName: 'Arsenal',
           league: 'English Premier League',
+          leagueKey: 'epl',
           logoUrl: 'https://example.com/logo.png',
           venueName: 'Emirates Stadium',
           source: 'thesportsdb' as const,
@@ -485,5 +487,48 @@ describe('sportsFindTeam', () => {
     mockMlbSvc.getTeams.mockRejectedValue(serviceUnavailable('MLB'));
     const result = await runToolContract(sportsFindTeam, { query: 'Arsenal', league: 'mlb' });
     expect(result.structuredContent.unavailableSources).toHaveLength(2);
+  });
+
+  it('retains unscoped results when TheSportsDB is unavailable and leaves scoped failures terminal', async () => {
+    const outage = serviceUnavailable('private provider message');
+    mockTsdbSvc.searchTeams.mockRejectedValue(outage);
+    mockMlbSvc.getTeams.mockResolvedValue([
+      makeTeam({ source: 'mlbstats', league: 'mlb', mlbId: 136 }),
+    ]);
+    const success = await runToolContract(sportsFindTeam, { query: 'Arsenal' });
+    expect(success.structuredContent).toMatchObject({
+      totalFound: 1,
+      notice: expect.stringContaining('TheSportsDB unavailable'),
+    });
+    expect(JSON.stringify(success.content)).toContain('TheSportsDB unavailable');
+    expect(JSON.stringify(success)).not.toContain('private provider message');
+    mockMlbSvc.getTeams.mockResolvedValue([]);
+    const empty = await runToolContract(sportsFindTeam, { query: 'Arsenal' });
+    expect(empty.structuredContent).toMatchObject({
+      error: {
+        data: {
+          reason: 'sources_unavailable',
+          recovery: { hint: expect.stringContaining('TheSportsDB') },
+        },
+      },
+    });
+    expect(JSON.stringify(empty.content)).toContain('TheSportsDB');
+    await expect(
+      sportsFindTeam.handler(
+        { query: 'Arsenal', league: 'epl' },
+        createMockContext({ errors: sportsFindTeam.errors }),
+      ),
+    ).rejects.toBe(outage);
+  });
+  it('preserves a rejected TheSportsDB credential on unscoped searches', async () => {
+    const rejected = new McpError(JsonRpcErrorCode.Unauthorized, 'Invalid credential');
+    mockTsdbSvc.searchTeams.mockRejectedValue(rejected);
+    mockMlbSvc.getTeams.mockResolvedValue([]);
+    await expect(
+      sportsFindTeam.handler(
+        { query: 'Arsenal' },
+        createMockContext({ errors: sportsFindTeam.errors }),
+      ),
+    ).rejects.toBe(rejected);
   });
 });

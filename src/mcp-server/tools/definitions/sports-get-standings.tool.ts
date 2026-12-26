@@ -29,9 +29,7 @@ const LEAGUE_ENUM = z.enum([
 
 export const sportsGetStandings = tool('sports_get_standings', {
   description:
-    'Current standings or league table for a league. Returns team rank, W/L record (or points for ' +
-    'soccer/NHL), division or conference, streak, and games behind. Omit season for the current year. ' +
-    'NHL standings use points; soccer uses points-based league tables. Pages default to 100 rows, capped at 200; continue with nextOffset and the same league and season. Provider ranks preserve ties and are null when unavailable.',
+    'Current or historical league standings with group, record, games played, scoring totals, differential, clinch markers, streak and games behind where available. Soccer and NHL tables include standings points. Provider ranks preserve ties and are null when unavailable. Omit season for current standings. Pages default to 100 rows, capped at 200. Continue with nextOffset and the same league and season.',
 
   annotations: { readOnlyHint: true, openWorldHint: true },
 
@@ -94,6 +92,25 @@ export const sportsGetStandings = tool('sports_get_standings', {
               .nullable()
               .describe('NHL overtime losses; null when unavailable or inapplicable.'),
             points: z.number().nullable().describe('Points total (used in NHL and soccer).'),
+            gamesPlayed: z.number().nullable().describe('Games played, null when not reported.'),
+            pointsFor: z
+              .number()
+              .nullable()
+              .describe('Points, goals or runs scored, null when unavailable.'),
+            pointsAgainst: z
+              .number()
+              .nullable()
+              .describe('Points, goals or runs conceded, null when unavailable.'),
+            pointDifferential: z
+              .number()
+              .nullable()
+              .describe('Provider scoring differential for the season, null when unavailable.'),
+            clincher: z
+              .string()
+              .nullable()
+              .describe(
+                'Provider clinch or elimination code, null when absent. Meanings vary by league.',
+              ),
             winningPercentage: z
               .string()
               .nullable()
@@ -238,9 +255,17 @@ export const sportsGetStandings = tool('sports_get_standings', {
       const streak = s.streak ? ` | streak:${s.streak}` : '';
       const gb = s.gamesBehind ? ` | GB:${s.gamesBehind}` : '';
       const divRank = s.divisionRank ? ` | divRank:${s.divisionRank}` : '';
+      const played = s.gamesPlayed != null ? ` | GP:${s.gamesPlayed}` : '';
+      const scored = s.pointsFor != null ? ` | for:${s.pointsFor}` : '';
+      const allowed = s.pointsAgainst != null ? ` | against:${s.pointsAgainst}` : '';
+      const diff =
+        s.pointDifferential != null
+          ? ` | diff:${s.pointDifferential > 0 ? '+' : ''}${s.pointDifferential}`
+          : '';
+      const clincher = s.clincher != null ? ` | clincher:${s.clincher}` : '';
 
       lines.push(
-        inline`${s.rank ?? 'Unknown'}. **${s.team.abbreviation}** (${s.team.name}) [${s.team.id}] — ${record}${group}${pct}${streak}${gb}${divRank}`,
+        inline`${s.rank ?? 'Unknown'}. **${s.team.abbreviation}** (${s.team.name}) [${s.team.id}] — ${record}${group}${pct}${streak}${gb}${divRank}${played}${scored}${allowed}${diff}${clincher}`,
       );
     }
 

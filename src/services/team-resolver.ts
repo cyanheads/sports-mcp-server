@@ -27,10 +27,18 @@ export function ambiguityDetails(candidates: NormalizedTeam[]) {
     abbreviation: team.abbreviation,
     id: team.id,
   }));
+  const indistinguishable = records.every(
+    (team) =>
+      team.name.toLowerCase() === records[0]?.name.toLowerCase() &&
+      team.abbreviation.toLowerCase() === records[0]?.abbreviation.toLowerCase(),
+  );
+  const guidance = indistinguishable
+    ? 'Full names and abbreviations cannot distinguish these records. Team IDs are for reference only'
+    : 'Choose an exact full name or abbreviation';
   return {
     candidates: records,
     recovery: {
-      hint: `Choose an exact full name or abbreviation: ${records.map((team) => `${team.name} (${team.abbreviation}) [${team.id}]`).join('; ')}.`,
+      hint: `${guidance}: ${records.map((team) => `${team.name} (${team.abbreviation}) [${team.id}]`).join('; ')}.`,
     },
   };
 }

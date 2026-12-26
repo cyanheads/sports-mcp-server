@@ -41,6 +41,34 @@ afterEach(() => {
 });
 
 describe('pre-change characterization', () => {
+  it('retains spring games for a single MLB team day, regardless of the UTC start date', async () => {
+    install((url) =>
+      url.pathname.endsWith('/teams')
+        ? fixtures['mlb-teams']
+        : {
+            dates: [
+              {
+                date: '2026-03-05',
+                games: [{ gamePk: 42, gameType: 'S', gameDate: '2026-03-06T01:00:00Z' }],
+              },
+            ],
+          },
+    );
+    const result = await runToolContract(sportsGetSchedule, {
+      league: 'mlb',
+      team_name: 'SEA',
+      date_to: '2026-03-05',
+    });
+    expect(calls).toHaveLength(2);
+    expect(Object.fromEntries(calls[1].searchParams)).toMatchObject({
+      teamId: '136',
+      startDate: '2026-03-05',
+      endDate: '2026-03-05',
+    });
+    expect(calls[1].searchParams.has('gameType')).toBe(false);
+    expect(result.structuredContent).toMatchObject({ games: [{ id: 'mlb:42' }] });
+    expect(JSON.stringify(result.content)).toContain('2026-03-06T01:00:00Z');
+  });
   it('keeps source-default league reads and source-prefixed IDs on both surfaces', async () => {
     install(() => fixtures['nfl-day']);
     const result = await runToolContract(sportsGetSchedule, { league: 'nfl' });
@@ -66,6 +94,82 @@ describe('pre-change characterization', () => {
 });
 
 describe('canonical calendar and team regressions', () => {
+  it('shares MLB season reads across tools, paging all statuses in provider-day order', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-25T00:00:00Z'));
+    const final = {
+      gamePk: 11,
+      gameType: 'R',
+      gameDate: '2026-09-27T23:00:00Z',
+      status: { abstractGameState: 'Final', detailedState: 'Game Over' },
+    };
+    const cancelled = {
+      ...final,
+      gamePk: 12,
+      gameDate: '2026-09-28T01:00:00Z',
+      status: { abstractGameState: 'Final', detailedState: 'Cancelled' },
+    };
+    const next = {
+      ...final,
+      gamePk: 13,
+      gameDate: '2027-03-25T01:00:00Z',
+      status: { abstractGameState: 'Preview', detailedState: 'Scheduled' },
+    };
+    install((url) => {
+      if (url.pathname.endsWith('/teams')) return fixtures['mlb-teams'];
+      if (url.pathname.endsWith('/roster')) return { roster: [] };
+      switch (url.searchParams.get('season')) {
+        case '2026':
+          return {
+            dates: [
+              { date: '2026-09-27', games: [final, final] },
+              { date: '2026-09-26', games: [cancelled] },
+            ],
+          };
+        case '2027':
+          return { dates: [{ date: '2027-03-24', games: [next] }] };
+        default:
+          return { dates: [] };
+      }
+    });
+    const args = { league: 'mlb', team_name: 'SEA' };
+    const team = await runToolContract(sportsGetTeam, args);
+    expect(team.structuredContent).toMatchObject({
+      team: { record: null, standingSummary: null },
+      recentResults: [{ id: 'mlb:11' }],
+      upcomingFixtures: [{ id: 'mlb:13' }],
+    });
+    expect(
+      calls
+        .filter((u) => u.pathname.endsWith('/schedule'))
+        .map((u) => u.searchParams.get('season')),
+    ).toEqual(['2026', '2027']);
+    const page = (offset: number) =>
+      runToolContract(sportsGetSchedule, { ...args, limit: 2, offset });
+    const first = await page(0);
+    expect(first.structuredContent).toMatchObject({
+      games: [{ id: 'mlb:12', status: 'cancelled', statusDetail: 'Cancelled' }, { id: 'mlb:11' }],
+      availableGames: 3,
+      nextOffset: 2,
+      truncated: true,
+    });
+    for (const response of [team, first]) {
+      expect(response.structuredContent?.scope).toMatch(/2026.*2027/);
+      expect(JSON.stringify(response.content)).toMatch(/2026.*2027/);
+    }
+    expect(JSON.stringify(first.content)).toContain('Cancelled');
+    expect(JSON.stringify(first.content)).toContain('nextOffset');
+    const last = await page(2);
+    expect(last.structuredContent).toMatchObject({ games: [{ id: 'mlb:13' }], truncated: false });
+    expect(JSON.stringify(last.content)).toContain('mlb:13');
+    const beyond = await page(4);
+    expect(beyond.structuredContent).toMatchObject({
+      games: [],
+      availableGames: 3,
+      truncated: false,
+    });
+    expect(JSON.stringify(beyond.content)).toContain('0 games');
+  });
   it.each([
     ['2026-03-09T04:30:00Z', '2026-03-09'],
     ['2026-11-02T04:30:00Z', '2026-11-01'],

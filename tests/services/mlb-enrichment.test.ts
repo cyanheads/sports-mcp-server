@@ -38,6 +38,22 @@ describe('MLB standings optional abbreviation lookup', () => {
     return svc;
   }
 
+  it('reports a malformed team inventory without dropping the standings', async () => {
+    vi.spyOn(mlbModule, 'getMlbService').mockReturnValue(new MlbService());
+    vi.stubGlobal('fetch', async (url: string) =>
+      Response.json(
+        String(url).includes('/teams?')
+          ? {}
+          : { records: [{ teamRecords: [{ team: { id: 136 }, runsScored: 725 }] }] },
+      ),
+    );
+    const result = await runToolContract(sportsGetStandings, { league: 'mlb' });
+    expect(result.structuredContent).toMatchObject({
+      standings: [{ pointsFor: 725 }],
+      unavailableSources: [{ operation: 'standings_team_metadata' }],
+    });
+    expect(JSON.stringify(result.content)).toContain('standings_team_metadata');
+  });
   it('preserves standings when optional metadata is unavailable', async () => {
     const result = await service(serviceUnavailable('Outage')).getStandings(
       null,
