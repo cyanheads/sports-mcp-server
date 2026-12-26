@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.3](changelog/0.6.x/0.6.3.md) — 2026-12-26
+
+Fix team-name accent folding, follow-up displayName linking, scoped TheSportsDB outage fallback, undated schedule anchoring, NHL W-L-OTL records, and typecheck tests in devcheck.
+
 ## [0.6.2](changelog/0.6.x/0.6.2.md) — 2026-12-25
 
 Find professional teams across leagues, compare scoring totals, and follow MLB schedules through the off-season.
