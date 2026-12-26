@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { resolve } from 'node:path';
+import { basename, delimiter, resolve } from 'node:path';
 import { expect, it } from 'vitest';
 
 it.each(['start:stdio', 'start:http'])(
@@ -24,6 +24,10 @@ it.each(['start:stdio', 'start:http'])(
       cwd: process.cwd(),
       env: {
         ...process.env,
+        // Test a normal bun run invocation without the Vitest runner's --bun node shim.
+        PATH: process.env.PATH?.split(delimiter)
+          .filter((dir) => !basename(dir).startsWith('bun-node-'))
+          .join(delimiter),
         NODE_OPTIONS: `--require=${resolve('tests/fixtures/runtime-probe.cjs')}`,
         MCP_HTTP_HOST: '127.0.0.1',
         MCP_HTTP_PORT: String(port),
