@@ -40,24 +40,51 @@ const summaryText = z
   .refine((value) => value.trim().length > 0)
   .nullable()
   .catch(null);
+const RecordStat = z
+  .object({
+    name: z.string(),
+    value: z.number(),
+  })
+  .nullable()
+  .catch(null);
 const TeamRecord = z.object({
   items: z.array(
     z
       .object({
         type: z.enum(['total', 'home', 'road']),
         summary: summaryText,
+        stats: z.array(RecordStat).optional().catch(undefined),
       })
       .nullable()
       .catch(null),
   ),
 });
 
-/** ESPN orders and omits splits differently across competitions. Keep its own notation. */
-function teamRecord(value: unknown) {
+function nhlRecordFromStats(
+  stats: ReadonlyArray<{ name: string; value: number } | null> | undefined,
+): string | null {
+  if (!stats) return null;
+  const values = new Map<string, number>();
+  for (const stat of stats) {
+    if (stat && !values.has(stat.name)) values.set(stat.name, stat.value);
+  }
+  const parts = [values.get('wins'), values.get('losses'), values.get('otLosses')];
+  if (!parts.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 0)) return null;
+  return parts.join('-');
+}
+
+/** ESPN orders and omits splits differently across competitions. Keep its own notation, except NHL W-L-OTL from item stats. */
+function teamRecord(value: unknown, league: string) {
   const parsed = TeamRecord.safeParse(value);
   if (!parsed.success) return null;
-  const split = (type: 'total' | 'home' | 'road') =>
-    parsed.data.items.find((item) => item?.type === type && item.summary)?.summary ?? null;
+  const split = (type: 'total' | 'home' | 'road') => {
+    for (const item of parsed.data.items) {
+      if (item?.type !== type) continue;
+      const formatted = (league === 'nhl' ? nhlRecordFromStats(item.stats) : null) ?? item.summary;
+      if (formatted) return formatted;
+    }
+    return null;
+  };
   const overall = split('total');
   const home = split('home');
   const road = split('road');
@@ -436,7 +463,7 @@ export class EspnService {
       logoUrl: logo ? String(logo) : null,
       venueId: venue?.id != null ? String(venue.id) : null,
       venueName: venue?.fullName != null ? String(venue.fullName) : null,
-      record: teamRecord(team.record),
+      record: teamRecord(team.record, league),
       standingSummary: summaryText.parse(team.standingSummary),
       source: 'espn' as const,
     };

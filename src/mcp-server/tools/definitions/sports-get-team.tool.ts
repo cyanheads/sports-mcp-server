@@ -73,12 +73,29 @@ export const sportsGetTeam = tool('sports_get_team', {
         league: z.string().describe('League this team plays in, e.g. "nfl".'),
         record: z
           .object({
-            overall: z.string().nullable().describe('ESPN total record as published, or null.'),
-            home: z.string().nullable().describe('ESPN home record as published, or null.'),
-            road: z.string().nullable().describe('ESPN road record as published, or null.'),
+            overall: z
+              .string()
+              .nullable()
+              .describe(
+                'ESPN total record as published (W-L-OTL for NHL when item stats are present), or null.',
+              ),
+            home: z
+              .string()
+              .nullable()
+              .describe(
+                'ESPN home record as published (W-L-OTL for NHL when item stats are present), or null.',
+              ),
+            road: z
+              .string()
+              .nullable()
+              .describe(
+                'ESPN road record as published (W-L-OTL for NHL when item stats are present), or null.',
+              ),
           })
           .nullable()
-          .describe('Current ESPN record, null for MLB or when no split is available.'),
+          .describe(
+            'Current ESPN record (W-L-OTL for NHL from item stats when present, falling back to published summary), null for MLB or when no split is available.',
+          ),
         standingSummary: z
           .string()
           .nullable()

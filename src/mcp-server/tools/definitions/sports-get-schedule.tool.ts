@@ -31,7 +31,7 @@ const LEAGUE_ENUM = z.enum([
 
 export const sportsGetSchedule = tool('sports_get_schedule', {
   description:
-    'Page fixtures by provider-calendar day, up to seven days per dated request. Without dates, get the league default slate or the current provider season for an ESPN team. MLB teams include regular season and postseason, adding the previous year if no finals or the next if no future fixtures. Use dates for spring training. NCAAB covers men’s Division I. NCAAF scoreboards cover FBS. Returns opponents, UTC start, venue, and available results.',
+    'Page fixtures by provider-calendar day, up to seven days per dated request. Without dates, get the league default slate or the current provider season for an ESPN team. MLB teams include regular season and postseason, adding the previous year if no finals or the next if no future fixtures. Undated team schedules longer than limit start near today when offset is omitted; pass offset: 0 for the start of the acquired season. Use dates for spring training. NCAAB covers men’s Division I. NCAAF scoreboards cover FBS. Returns opponents, UTC start, venue, and available results.',
 
   annotations: { readOnlyHint: true, openWorldHint: true },
 
@@ -82,7 +82,7 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
       .nonnegative()
       .optional()
       .describe(
-        'Game offset in the served window, default 0. Use nextOffset with the original date bounds.',
+        'Game offset in the served window. Defaults to 0 for dated and league-wide requests; undated team schedules exceeding limit anchor near today when omitted. Pass offset: 0 to start at the beginning, or nextOffset with the same parameters (and original date bounds when dated).',
       ),
   }),
 
@@ -168,18 +168,25 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
       ),
     effectiveLimit: z.number().describe('Applied game page size, at most 200.'),
     offset: z.number().describe('Applied game offset in the acquired window.'),
-    truncated: z.boolean().describe('Whether game rows or requested dates remain unserved.'),
+    truncated: z
+      .boolean()
+      .describe('Whether game rows remain after this page or requested dates remain unserved.'),
     nextOffset: z
       .number()
       .optional()
-      .describe('Next game offset; repeat the original bounds before advancing the date window.'),
+      .describe(
+        'Next game offset; repeat the same parameters (and original date bounds before advancing the date window when dated).',
+      ),
     nextDateFrom: z
       .string()
       .optional()
       .describe(
         'Next provider-day window start, offered only after the final game page; retain requestedDateTo.',
       ),
-    notice: z.string().optional().describe('Limit clamping or continuation guidance.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('Limit clamping, auto-anchor disclosure, or continuation guidance.'),
   },
 
   enrichmentTrailer: {
@@ -211,7 +218,6 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
     const window = dateWindow(input.date_from, input.date_to);
     const teamFilter = input.team_name?.trim();
     const effectiveLimit = Math.min(input.limit ?? 100, 200);
-    const offset = input.offset ?? 0;
     let games: NormalizedGame[];
     let scope = window ? 'provider-calendar date window' : 'provider-default league slate';
     let team: NormalizedTeam | undefined;
@@ -291,6 +297,26 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
         a.id.localeCompare(b.id),
     );
     const availableGames = games.length;
+    let offset = input.offset ?? 0;
+    let anchorNotice = '';
+    if (!window && team && input.offset === undefined && availableGames > effectiveLimit) {
+      const anchorIndex = games.findIndex(
+        (game) =>
+          game.status === 'in-progress' ||
+          (game.status === 'scheduled' && Date.parse(game.startTimeUtc) >= startedAtMs),
+      );
+      const maxOffset = availableGames - effectiveLimit;
+      if (anchorIndex === -1) {
+        offset = maxOffset;
+      } else {
+        const leadIn = Math.min(14, Math.floor(effectiveLimit / 5));
+        offset = Math.min(Math.max(0, anchorIndex - leadIn), maxOffset);
+      }
+      if (offset > 0) {
+        const label = anchorIndex === -1 ? 'the latest games' : 'games around today';
+        anchorNotice = `Showing ${label} starting at offset ${offset}; pass offset: 0 to start from the beginning of the schedule.`;
+      }
+    }
     const page = games
       .slice(offset, offset + effectiveLimit)
       .map(({ providerDate: _day, ...game }) => game);
@@ -301,10 +327,21 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
       !rowsRemain && datesRemain && window ? addCalendarDays(window.servedDateTo, 1) : undefined;
     const clamped = (input.limit ?? 100) > effectiveLimit;
     const continuation = rowsRemain
-      ? 'Continue with nextOffset and the original date_from/date_to. Finish game pages before advancing dates.'
+      ? window
+        ? 'Continue with nextOffset and the original date_from/date_to. Finish game pages before advancing dates.'
+        : team
+          ? 'Continue with nextOffset and the same league and team_name.'
+          : 'Continue with nextOffset and the same league.'
       : datesRemain
         ? 'Continue with nextDateFrom as date_from and retain requestedDateTo as date_to.'
         : '';
+    const notice = [
+      clamped ? `Requested limit ${input.limit} clamped to 200.` : '',
+      anchorNotice,
+      continuation,
+    ]
+      .filter(Boolean)
+      .join(' ');
     ctx.enrich({
       ...window,
       scope,
@@ -319,11 +356,7 @@ export const sportsGetSchedule = tool('sports_get_schedule', {
       ...(input.league === 'ncaab' ? { coverage: 'Men’s Division I basketball.' } : {}),
       ...(nextOffset != null ? { nextOffset } : {}),
       ...(nextDateFrom ? { nextDateFrom } : {}),
-      ...(clamped || continuation
-        ? {
-            notice: `${clamped ? `Requested limit ${input.limit} clamped to 200. ` : ''}${continuation}`,
-          }
-        : {}),
+      ...(notice ? { notice } : {}),
     });
     return {
       games: page,
