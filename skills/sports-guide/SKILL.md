@@ -4,7 +4,7 @@ description: Use with sports_* tools for complete fixture ranges, game recaps, s
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -13,7 +13,7 @@ Use this server for league events, team context, standings, and player biographi
 
 ## Identifiers
 
-Team IDs returned by `sports_find_team` are cross-provider references, not selectors for team detail or schedules. Carry the canonical team name into those calls.
+Team IDs are cross-provider references. ESPN can reuse an ID across sports, and a club can appear in several competitions. Select the intended competition in `sports_find_team`, then pass its `leagueKey` as `league` and `displayName` as `team_name` to team detail or schedules. A null key leaves the league unresolved. If the full name and abbreviation both match several teams in that competition, report the ambiguity. Neither follow-up accepts a team ID. For college teams, search ESPN with `ncaaf` or `ncaab` explicitly.
 
 Game performers carry ESPN or MLB athlete IDs. These are not player-lookup IDs: use the athlete's name with `sports_find_player`, check the returned identity, then follow its TheSportsDB ID to `sports_get_player`.
 
@@ -25,6 +25,7 @@ Game performers carry ESPN or MLB athlete IDs. These are not player-lookup IDs: 
 - Before calling a fixture range complete, exhaust both game pages and date-window continuation. `availableGames` counts the acquired window after filtering, not every requested date. An empty window can still have a later window to acquire.
 - Keep provider-calendar membership when displaying UTC start times in the user's timezone. A game's UTC start can fall on the next day without putting it outside the requested provider date.
 - Before comparing standings, retain ranking groups and provider ranks. Do not turn row order or win totals into a rank. NHL comparisons use points when winning percentage is absent; missing ranks and group names stay unknown.
+- Check the competition named in a team's standing summary. A Champions League call can return a domestic standing. Use the requested competition's standings for a table comparison. Treat clinch markers as league-specific codes and a missing marker as unknown.
 - Before summarizing scoring events, finish their pages and count repeated game totals only once. Live pages refetch provider data, so report the resulting recap as live rather than an immutable snapshot.
 - Interpret empty played-stat sections alongside game status. Scheduled games have no played statistics; missing values and unplayed innings are not zero performance.
 
@@ -33,6 +34,8 @@ Game performers carry ESPN or MLB athlete IDs. These are not player-lookup IDs: 
 ### A team's results over a date range
 
 Resolve an unclear team identity first. Score filters match substrings on the acquired slate, so use a canonical full name when selecting a particular team; do not treat a broad filter as disambiguation.
+
+For MLB, an undated team schedule can span seasons. Check `scope` before describing the next game or last result. If a season is unavailable, retry before concluding there are no games. Use explicit dates for spring training.
 
 Use `sports_get_schedule` for the requested period rather than treating the recent-results list in `sports_get_team` as complete history. Follow each game-page continuation with unchanged bounds, then advance to the returned next date window while retaining the original requested end. Continue even when an acquired window has no games.
 

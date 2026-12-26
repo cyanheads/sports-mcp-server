@@ -9,11 +9,11 @@ Eight read-only tools are registered.
 | Name | Description | Key Inputs | Annotations | Errors (reason → code, when) |
 |:-----|:------------|:-----------|:------------|:-----------------------------|
 | `sports_get_scores` | Live and final scores for a league (or optionally scoped to a team) on a given date. Returns each game with home/away teams, current score, status, period/clock, and UTC start time. Routes NFL/NBA/NHL/soccer → ESPN; MLB → StatsAPI. | `league` (enum), `date?` (YYYY-MM-DD), `team_name?`, `limit?`, `offset?` | `readOnlyHint: true`, `openWorldHint: true` | No games returns `games: []` with an informational `reason`; upstream failures retain HTTP classification |
-| `sports_get_game` | Game metadata, period scores, team totals, provider top performers, and scoring-play pages. | `league`, `game_id` (espn: or mlb: numeric), `offset?`, `limit?` | `readOnlyHint: true`, `openWorldHint: true` | `game_not_found` → `NotFound`, explicit missing/wrong-league event; `incompatible_game_source` → `ValidationError`, MLB ID with another league |
-| `sports_get_schedule` | Upcoming and past fixtures for a team or league. Dated requests acquire up to seven provider-calendar days, then page the games; no-bound ESPN team requests merge current-season phases and soccer fixtures. | `league` (enum), `team_name?`, `date_from?` (YYYY-MM-DD), `date_to?` (YYYY-MM-DD), `limit?`, `offset?` | `readOnlyHint: true`, `openWorldHint: true` | `team_not_found` → `NotFound`, when team_name resolves to no record; `ambiguous_team` → `ValidationError`, when several teams match |
-| `sports_get_standings` | Current standings or league table for a league and season. Returns rank and group, W/L, NHL OTL, soccer/NHL points, division rank, streak, and games behind. | `league` (enum), `season?` (YYYY), `limit?`, `offset?` | `readOnlyHint: true`, `openWorldHint: true` | `season_not_found` → `NotFound`, when an explicit season is empty or cannot be verified from served metadata; omitted season returns empty standings with an off-season notice |
-| `sports_find_team` | Resolve a team name or partial name to canonical records and merged ESPN/MLB/TheSportsDB IDs. Team-scoped tools also accept names directly. | `query`, `league?` | `readOnlyHint: true`, `openWorldHint: true` | `no_match` → `NotFound`, when every source succeeds without matches; `sources_unavailable` → `ServiceUnavailable`, when no matches survive an optional outage |
-| `sports_get_team` | Team detail: active roster (or squad), latest 5 completed results, next 3 future scheduled fixtures, venue, and team metadata. Combines multiple source calls internally. | `league` (enum), `team_name` | `readOnlyHint: true`, `openWorldHint: true` | `team_not_found` → `NotFound`, when team_name resolves to no record; `ambiguous_team` → `ValidationError`, when several teams match |
+| `sports_get_game` | Game metadata, period scores, team totals, provider top performers, and scoring-play pages. | `league`, `game_id` (espn: or mlb: numeric), `sections?`, `offset?`, `limit?` | `readOnlyHint: true`, `openWorldHint: true` | `game_not_found` → `NotFound`, explicit missing/wrong-league event; `incompatible_game_source` → `ValidationError`, MLB ID with another league |
+| `sports_get_schedule` | Upcoming and past fixtures for a team or league. Dated requests acquire up to seven provider-calendar days, then page the games; undated team requests merge ESPN phases and soccer fixtures or read MLB regular and postseason schedules. | `league` (enum), `team_name?`, `date_from?` (YYYY-MM-DD), `date_to?` (YYYY-MM-DD), `limit?`, `offset?` | `readOnlyHint: true`, `openWorldHint: true` | `team_not_found` → `NotFound`, when team_name resolves to no record; `ambiguous_team` → `ValidationError`, when several teams match |
+| `sports_get_standings` | Current standings or league table for a league and season. Returns rank and group, W/L, NHL OTL, soccer/NHL points, division rank, streak, games behind, games played, scoring totals, differential and clinch markers. | `league` (enum), `season?` (YYYY), `limit?`, `offset?` | `readOnlyHint: true`, `openWorldHint: true` | `season_not_found` → `NotFound`, when an explicit season is empty or cannot be verified from served metadata; omitted season returns empty standings with an off-season notice |
+| `sports_find_team` | Resolve a team name or partial name to competition-specific records with a nullable `leagueKey` and merged ESPN/MLB/TheSportsDB IDs. Team-scoped tools also accept names directly. | `query`, `league?` | `readOnlyHint: true`, `openWorldHint: true` | `no_match` → `NotFound`, when every source succeeds without matches; `sources_unavailable` → `ServiceUnavailable`, when no matches survive an optional outage |
+| `sports_get_team` | Team detail: active roster (or squad), latest 5 completed results, next 3 future scheduled fixtures, venue, team metadata and available ESPN records and standing text. | `league` (enum), `team_name` | `readOnlyHint: true`, `openWorldHint: true` | `team_not_found` → `NotFound`, when team_name resolves to no record; `ambiguous_team` → `ValidationError`, when several teams match |
 | `sports_find_player` | Resolve a player name to their canonical record via TheSportsDB. Returns player ID, full name, current team, position, nationality, birth date, and thumbnail URL. Disambiguation step before player-scoped queries. | `query`, `sport?` | `readOnlyHint: true`, `openWorldHint: true` | `no_match` → `NotFound`, when no player matches the query |
 | `sports_get_player` | Player detail: bio, current team, position, nationality, birth date, height/weight, career description, and media thumbnail (TheSportsDB). | `player_id` (tsdb: prefixed or raw numeric) | `readOnlyHint: true`, `openWorldHint: true` | `player_not_found` → `NotFound`, when TheSportsDB returns HTTP 200 with `{"players": "Invalid Player ID passed"}` — must detect this shape explicitly |
 
@@ -35,7 +35,7 @@ The server is organized around what an agent (or its human) is trying to accompl
 
 **Target audience:** casual sports fans, fantasy players, sports journalists, agents embedded in general-purpose assistants.
 
-**No credentials required** — all three upstream sources are either keyless (ESPN, MLB) or use a public test key that ships with the server (TheSportsDB key `3`).
+**No credentials required** — all three upstream sources are either keyless (ESPN, MLB) or use a public test key that ships with the server (TheSportsDB key `123`).
 
 ---
 
@@ -65,7 +65,7 @@ Agents route by league; the service layer picks the source.
 | NBA | `basketball/nba` | — | partial | ESPN primary; regular + playoffs |
 | MLB | `baseball/mlb` | ✓ (primary) | partial | StatsAPI for scores, schedules, standings, and team detail; ESPN contributes to team search |
 | NHL | `hockey/nhl` | — | partial | ESPN primary |
-| EPL (soccer) | `soccer/eng.1` | — | `133604` league | ESPN primary |
+| EPL (soccer) | `soccer/eng.1` | — | partial | ESPN primary |
 | MLS | `soccer/usa.1` | — | partial | ESPN primary |
 | College football | `football/college-football` | — | — | FBS scoreboards (`groups=80`); team lookup uses ESPN's broader inventory |
 | Other soccer (Liga, Bundesliga, etc.) | varies (`soccer/esp.1`, `soccer/ger.1`, …) | — | partial | ESPN; league slugs documented below |
@@ -80,7 +80,7 @@ Agents route by league; the service layer picks the source.
 - Champions League: `uefa.champions`
 - MLS: `usa.1`
 
-**TheSportsDB limitations:** free key `3` limits player and team searches to one record. Search notices state that results may be incomplete; `totalFound` counts returned records, and mixed team-search notices apply only to successful TheSportsDB contributions. Arbitrary configured keys are not assigned a guessed tier. Player bio (`strDescriptionEN`) and media (`strThumb`, `strFanart1`) remain metadata; live scores and standings use ESPN/MLB.
+**TheSportsDB limitations:** free key `123` limits player and team searches to one record. Search notices state that results may be incomplete; `totalFound` counts returned records, and mixed team-search notices apply only to successful TheSportsDB contributions. Arbitrary configured keys are not assigned a guessed tier. Player bio (`strDescriptionEN`) and media (`strThumb`, `strFanart1`) remain metadata; live scores and standings use ESPN/MLB.
 
 ---
 
@@ -90,17 +90,17 @@ Agents route by league; the service layer picks the source.
 |:--------|:------|:--------|
 | `EspnService` | ESPN site API (`site.api.espn.com`) | `sports_get_scores`, `sports_get_game`, `sports_get_schedule`, `sports_get_standings`, `sports_find_team`, `sports_get_team` |
 | `MlbService` | MLB StatsAPI (`statsapi.mlb.com`) | `sports_get_scores` (MLB), `sports_get_game` (MLB), `sports_get_schedule` (MLB), `sports_get_standings` (MLB), `sports_get_team` (MLB), `sports_find_team` |
-| `TheSportsDbService` | TheSportsDB (`thesportsdb.com/api/v1/json/3/`) | `sports_find_team`, `sports_find_player`, `sports_get_player` |
+| `TheSportsDbService` | TheSportsDB (`thesportsdb.com/api/v1/json/123/`) | `sports_find_team`, `sports_find_player`, `sports_get_player` |
 
 Each service owns its own HTTP fetch, error mapping, and retry config. Tools compose across services internally; the service boundary is invisible to agents.
 
-Every fetch-and-parse operation has 10-second attempts and a 30-second retry budget, including backoff and honored `Retry-After` delays. Fast transient failures can make four attempts. The two inline MLB schedule fetches follow the same rule. This is a per-operation budget; a composite tool can make several operations. Caller cancellation interrupts both body reads and backoff.
+Provider calls allow up to 10 seconds per attempt and 30 seconds across retries, including backoff and honored `Retry-After` delays. Composite calls can make several requests. Unscoped ESPN team discovery and undated MLB team reads also bound the time spent across requests. Caller cancellation interrupts body reads and backoff.
 
 ESPN and MLB use the framework's `fetchWithTimeout` and HTTP status classification. TheSportsDB uses native fetch with combined cancellation/deadline signals and a timer held through body consumption: its API key is a URL path segment, which the shared fetch helper logs. Its HTTP errors use `httpErrorFromResponse` with a logical service name and no URL, with the configured key scrubbed from bounded diagnostics. Raw native network-error text and causes are not retained because they can contain that URL.
 
 The shared ESPN/MLB text reader holds an explicit attempt clock through body consumption, preserving timeout/cancellation classification when the framework captures an unfinished non-2xx body ([mcp-ts-core#604](https://github.com/cyanheads/mcp-ts-core/issues/604)).
 
-Optional ESPN/MLB team-search sources and MLB standings abbreviation enrichment tolerate outages, disclosing bounded source/operation/reason/recovery entries in `unavailableSources` on both surfaces. Empty degraded searches return `sources_unavailable` instead of establishing a false `no_match`. They rethrow input-class rejections and cancellation, so an invalid request cannot become an apparently successful partial result.
+Optional ESPN/MLB team-search sources and MLB standings abbreviation enrichment tolerate outages, disclosing bounded source/operation/reason/recovery entries in `unavailableSources` on both surfaces. Empty degraded searches return `sources_unavailable` instead of establishing a false `no_match`. Caller input errors and cancellation remain terminal. Unscoped discovery sends no caller input to ESPN, so a fixed league route returning 400 or 422 affects only that inventory. An unscoped search can also retain results during a transient TheSportsDB failure and reports the outage in `notice`.
 
 ---
 
@@ -108,7 +108,7 @@ Optional ESPN/MLB team-search sources and MLB standings abbreviation enrichment 
 
 | Env Var | Required | Description |
 |:--------|:---------|:------------|
-| `THESPORTSDB_API_KEY` | No | TheSportsDB API key. Defaults to `3`, whose team/player searches have a one-record limit. A premium key enables broader searches. |
+| `THESPORTSDB_API_KEY` | No | TheSportsDB API key. Defaults to `123`, whose team/player searches have a one-record limit. A premium key enables broader searches. |
 
 No other env vars required — ESPN and MLB StatsAPI are fully keyless.
 
@@ -116,7 +116,7 @@ No other env vars required — ESPN and MLB StatsAPI are fully keyless.
 
 ## Implementation Order
 
-1. **Config** — `src/config/server-config.ts` with `THESPORTSDB_API_KEY` (default `3`)
+1. **Config** — `src/config/server-config.ts` with `THESPORTSDB_API_KEY` (default `123`)
 2. **Shared types** — `src/services/types.ts` — normalized `Game`, `Team`, `Player`, `Standing`, `LeagueRoute` types
 3. **EspnService** — `src/services/espn/espn-service.ts` — scoreboard, schedule, standings, teams endpoints
 4. **MlbService** — `src/services/mlb/mlb-service.ts` — schedule, standings, teams, roster endpoints
@@ -180,6 +180,11 @@ interface NormalizedStanding {
   ties: number | null;
   overtimeLosses: number | null; // NHL
   points: number | null;         // soccer/NHL
+  gamesPlayed: number | null;
+  pointsFor: number | null;
+  pointsAgainst: number | null;
+  pointDifferential: number | null;
+  clincher: string | null;
   winningPercentage: string | null;
   divisionRank: string | null;
   streak: string | null;          // normalize: ESPN stats[name='streak'].displayValue ('W3'), MLB streak.streakCode ('L3')
@@ -243,7 +248,7 @@ Played sections are empty for scheduled games: ESPN can supply season leaders an
 
 MLB boxscore team totals also contain cumulative rates during played games. Preserve the statistic keys and derive batting AVG/OBP/SLG/OPS and pitching ERA/WHIP from game counts, using outs for pitching arithmetic. OPS combines unrounded OBP and SLG. Missing operands or zero denominators produce null; faithful game counts and other game-scoped displays remain intact.
 
-Only normalized scoring events are paged, with 20 events by default and a cap of 50. Metadata, period lines, totals, and leaders remain available on every page. Enrichment carries total/returned counts, zero-based served range, continuation, effective limit, and clipped-limit notices to both response surfaces. Each page refetches the summary/feed; changing live games are not an immutable snapshot.
+Only normalized scoring events are paged, with 20 events by default and a cap of 50. Metadata is always available. Use `sections` to omit repeated detail groups on later pages. Enrichment carries total/returned counts, zero-based served range, continuation, effective limit, and clipped-limit notices to both response surfaces. Each page refetches the summary/feed; changing live games are not an immutable snapshot.
 
 ### MLB routes to StatsAPI, everything else to ESPN
 
@@ -253,7 +258,7 @@ All other major leagues (NFL, NBA, NHL, soccer) have no comparable official free
 
 ### TheSportsDB is metadata and player lookup only
 
-The free tier (key `3`) does not provide live scores or complete standings. Its value is:
+The free tier (key `123`) does not provide live scores or complete standings. Its value is:
 1. **Player search** — no other keyless source has multi-sport player search with bio, thumbnail, and cross-references
 2. **Team cross-references** — `idESPN` field on team records enables matching TheSportsDB teams to ESPN IDs without a fuzzy name match
 3. **Logo and media assets** — nonempty `strBadge` with legacy `strTeamBadge` fallback; `strThumb` for player thumbnails
@@ -268,9 +273,13 @@ Omit the type override because provider defaults expose soccer and college table
 
 Rank comes from an unsplit provider position (`rank`, otherwise `playoffSeed` in ESPN's default conference tables; MLB `divisionRank`). Invalid or missing positions remain null. Each group sorts ascending with stable ties and unranked rows last; array positions and wins never stand in for rank.
 
+Read `gamesPlayed`, `pointsFor`, `pointsAgainst` and `pointDifferential` from overall stats. The separate ESPN `differential` can be a per-game average. MLB supplies runs in the same scoring fields. Keep ESPN's `clincher.displayValue` or MLB's `clinchIndicator` as provider text. Missing totals and markers stay null.
+
+For team detail, preserve ESPN's `total`, `home` and `road` summaries in `team.record`. Treat `team.standingSummary` independently because ESPN can supply a domestic standing for a continental competition. The MLB team endpoint does not supply these ESPN fields.
+
 ### `sports_find_team` returns cross-source IDs for disambiguation
 
-`sports_find_team` merges known IDs (`espnId`, `mlbId`, `tsdbId`) and missing metadata for matching non-null provider IDs before matching display names. Existing populated metadata survives. These identify a record across providers. Team-scoped tools take `team_name` and resolve or filter it themselves; they do not accept these IDs as inputs.
+Without a league, `sports_find_team` searches TheSportsDB, MLB StatsAPI and professional ESPN inventories. ESPN college lookups require `ncaaf` or `ncaab`. Keys are competition-specific because ESPN IDs can repeat across sports and clubs play in several competitions. Within a competition, merge matching IDs and unambiguous full names, retaining badges, venues and cross-references. Keep the primary match even when another provider uses a different abbreviation. Distinct IDs with the same name and abbreviation remain separate and cannot be selected by those strings. Preserve the provider's `league` text and use `leagueKey` with the team name for follow-ups. Unknown leagues have a null key.
 
 Single-team tools prefer exact full display names and abbreviations, then require a unique partial name or location. Ambiguity returns canonical candidate names, abbreviations, and IDs; examples include "Mariners", "Seattle Seahawks", and "Manchester United". `sports_find_team` remains a multi-result search; score filters remain substring filters on the acquired slate.
 
@@ -284,11 +293,11 @@ Tool league enums reject unsupported slugs through the framework's `invalid_argu
 
 ### Provider-calendar ranges remain authoritative
 
-Schedule requests acquire at most seven provider-calendar days: one single-day scoreboard operation per ESPN day, or one inclusive MLB range. Single bounds mean one day. Provider membership remains authoritative, including games starting the next UTC day; a failed day fails the call rather than returning an apparently complete partial window. Omitted score dates use the US Eastern calendar day, including DST, without asserting that every provider uses that timezone.
+Dated schedule requests acquire at most seven provider-calendar days with one single-day scoreboard operation per ESPN day, or one inclusive MLB range. Single bounds mean one day. Provider membership remains authoritative, including games starting the next UTC day; a failed day fails the call rather than returning an apparently complete partial window. Omitted score dates use the US Eastern calendar day, including DST, without asserting that every provider uses that timezone.
 
 Game pages default to 100 rows and cap at 200, with larger requests clamped and disclosed. Deduplicate IDs before sorting by provider day, UTC start, and ID. `availableGames` counts only the acquired window after team filtering, never the full requested range. `nextOffset` repeats the original bounds; `nextDateFrom` appears only after the final game page and retains the original requested end. Pages reacquire their window, so live results are not a snapshot.
 
-No-bound league reads retain their provider default. ESPN no-bound team reads merge soccer results/fixtures or US sport phases using the provider season year (NBA can use the following year). Event and requested phase remain authoritative even when top-level phase metadata is stale. Recent results sort latest-first; scheduled upcoming fixtures sort earliest-first using the full start instant. MLB no-bound team schedules keep their 14-day history and 30-day lookahead; team summaries keep their 30-day history and lookahead.
+No-bound league reads retain their provider default. ESPN no-bound team reads merge soccer results/fixtures or US sport phases using the provider season year (NBA can use the following year). Event and requested phase remain authoritative even when top-level phase metadata is stale. Recent results sort latest-first; scheduled upcoming fixtures sort earliest-first using the full start instant. MLB team detail and undated team schedules share the current UTC year's regular season and postseason. An empty finals list triggers a previous-season lookup. No future scheduled game triggers a next-season lookup. `scope` reports seasons checked, and `unavailableSeasons` identifies incomplete coverage. Dated requests still include spring training.
 
 ### Scores and standings page the acquired league data
 
@@ -340,6 +349,7 @@ Base: `https://statsapi.mlb.com/api/v1`
 | Endpoint | Pattern | Live-verified |
 |:---------|:--------|:-------------|
 | Schedule | `GET /schedule?sportId=1&hydrate=team,linescore,decisions` with `date=YYYY-MM-DD` or `startDate`/`endDate` | ✓ individual date and inclusive range |
+| Team season | `GET /schedule?sportId=1&teamId={id}&season=YYYY&gameType=R,F,D,L,W` | Regular season and postseason, including cancelled and postponed rows |
 | Game live feed | `GET https://statsapi.mlb.com/api/v1.1/game/{gamePk}/feed/live` | Completed and scheduled MLB; unplayed innings preserve omitted runs |
 | Standings | `GET /standings?leagueId=103,104&season=YYYY&hydrate=division,league` | Historical division names hydrate within the existing standings request |
 | Teams | `GET /teams?sportId=1&season=YYYY` | ✓ 30 teams |
@@ -355,15 +365,15 @@ Schedule response:
 
 Standings response:
 - `records[].division.name` — upstream ranking group; retain null if unavailable, never invent labels from IDs
-- `records[].teamRecords[].team.name`, `.wins`, `.losses`, `.winningPercentage`, `.divisionRank`
+- `records[].teamRecords[].team.name`, `.wins`, `.losses`, `.winningPercentage`, `.divisionRank`, `.gamesPlayed`, `.runsScored`, `.runsAllowed`, `.runDifferential`, `.clinchIndicator`
 
-### TheSportsDB (free tier, key `3`)
+### TheSportsDB (free tier, key `123`)
 
-Base: `https://www.thesportsdb.com/api/v1/json/3`
+Base: `https://www.thesportsdb.com/api/v1/json/123`
 
 | Endpoint | Pattern | Live-verified |
 |:---------|:--------|:-------------|
-| Team search | `GET /searchteams.php?t={name}` | Free key `3` has a one-record limit |
+| Team search | `GET /searchteams.php?t={name}` | Public key `123` has a one-record limit |
 | Player search | `GET /searchplayers.php?p={name}` | ✓ Shohei Ohtani |
 | Player lookup | `GET /lookupplayer.php?id={idPlayer}` | ✓ full bio |
 | Team lookup | `GET /lookupteam.php?id={idTeam}` | ✓ includes `idESPN` cross-ref |
@@ -377,7 +387,7 @@ TheSportsDB `idESPN` on team and player records supplies an ESPN cross-reference
 
 ## Known Limitations
 
-- **TheSportsDB free tier returns no live scores or standings.** `eventsday.php` reliably returns 0 events on the free tier even during active match days. Player and team metadata is the only reliable data from this source on key `3`.
+- **TheSportsDB free tier returns no live scores or standings.** `eventsday.php` reliably returns 0 events on the free tier even during active match days. Player and team metadata is the only reliable data from this source on key `123`.
 - **ESPN is undocumented and unofficial.** Schema changes could break the service layer without warning. ESPN requests and normalization are isolated in `src/services/espn/`, including the game-summary normalizer.
 - **College coverage is explicit.** Men's basketball scoreboards cover Division I; football scoreboards cover FBS. College team inventories can contain programs outside scoreboard scope; standings depth and roster data vary.
 - **NHL standings: no `winPercent` stat.** NHL uses a points system (wins/OT losses/losses); the `winPercent` stat ESPN returns for NFL/NBA is absent from NHL standings entries. `NormalizedStanding.winningPercentage` will always be null for NHL; use `points` instead.
