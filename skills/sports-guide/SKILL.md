@@ -4,7 +4,7 @@ description: Use with sports_* tools for complete fixture ranges, game recaps, s
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -13,7 +13,7 @@ Use this server for league events, team context, standings, and player biographi
 
 ## Identifiers
 
-Team IDs are cross-provider references. ESPN can reuse an ID across sports, and a club can appear in several competitions. Select the intended competition in `sports_find_team`, then pass its `leagueKey` as `league` and `displayName` as `team_name` to team detail or schedules. A null key leaves the league unresolved. If the full name and abbreviation both match several teams in that competition, report the ambiguity. Neither follow-up accepts a team ID. For college teams, search ESPN with `ncaaf` or `ncaab` explicitly.
+Team IDs are cross-provider references. ESPN can reuse an ID across sports, and a club can appear in several competitions. Select the intended competition in `sports_find_team`, then pass its `leagueKey` as `league` and `displayName` as `team_name` to team detail or schedules. A null key means the provider league is unmapped or the record did not match the follow-up league inventory. If the full name and abbreviation both match several teams in that competition, report the ambiguity. Neither follow-up accepts a team ID. For college teams, search ESPN with `ncaaf` or `ncaab` explicitly.
 
 Game performers carry ESPN or MLB athlete IDs. These are not player-lookup IDs: use the athlete's name with `sports_find_player`, check the returned identity, then follow its TheSportsDB ID to `sports_get_player`.
 
@@ -35,7 +35,7 @@ Game performers carry ESPN or MLB athlete IDs. These are not player-lookup IDs: 
 
 Resolve an unclear team identity first. Score filters match substrings on the acquired slate, so use a canonical full name when selecting a particular team; do not treat a broad filter as disambiguation.
 
-For MLB, an undated team schedule can span seasons. Check `scope` before describing the next game or last result. If a season is unavailable, retry before concluding there are no games. Use explicit dates for spring training.
+For MLB, an undated team schedule can span seasons. When `offset` is omitted on an undated team schedule longer than `limit`, page 1 anchors near today; pass `offset: 0` to start at the beginning of the acquired season and follow `nextOffset` with the same `league` and `team_name`. Check `scope` before describing the next game or last result. If a season is unavailable, retry before concluding there are no games. Use explicit dates for spring training.
 
 Use `sports_get_schedule` for the requested period rather than treating the recent-results list in `sports_get_team` as complete history. Follow each game-page continuation with unchanged bounds, then advance to the returned next date window while retaining the original requested end. Continue even when an acquired window has no games.
 

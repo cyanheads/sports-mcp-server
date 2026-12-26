@@ -49,9 +49,9 @@ The [sports-guide](./skills/sports-guide/SKILL.md) covers complete fixture range
 ### `sports_find_team` <sub>tool</sub>
 
 - Free-text `query` (max 200 characters) with an optional `league` filter
-- Without a league, searches TheSportsDB, MLB StatsAPI and the supported professional ESPN leagues. Specify `ncaaf` or `ncaab` to search ESPN college teams
-- Keeps the provider's `league` label. Use a non-null `leagueKey` and the team's `displayName` for follow-up calls. A club can appear in more than one competition. If both the full name and abbreviation match multiple records in one league, team detail and schedule calls return `ambiguous_team`
-- Merges `espnId`, `mlbId` and `tsdbId` within each competition. `totalFound` counts returned records. Check `unavailableSources` for failed ESPN or MLB lookups and `notice` for TheSportsDB coverage. Empty searches distinguish `no_match` from `sources_unavailable`
+- Without a league, searches TheSportsDB, MLB StatsAPI and the supported professional ESPN leagues. Specify `ncaaf` or `ncaab` to search ESPN college teams (skips TheSportsDB)
+- Keeps the provider's `league` label and adopts the follow-up provider's `displayName` on merged records. Use a non-null `leagueKey` and the team's `displayName` for follow-up calls; `leagueKey` is null when the provider league is unmapped or did not match a loaded follow-up inventory. A club can appear in more than one competition. If both the full name and abbreviation match multiple records in one league, team detail and schedule calls return `ambiguous_team`
+- Merges `espnId`, `mlbId` and `tsdbId` within each competition (including unambiguous TheSportsDB alternate names) and folds accents and Latin letter variants during matching. `totalFound` counts returned records. Scoped and unscoped searches retain ESPN/MLB results during a transient TheSportsDB outage; check `unavailableSources` for failed ESPN or MLB lookups and `notice` for TheSportsDB coverage. Empty searches distinguish `no_match` from `sources_unavailable`
 
 ---
 
@@ -65,7 +65,7 @@ The [sports-guide](./skills/sports-guide/SKILL.md) covers complete fixture range
 
 ### `sports_get_scores` <sub>tool</sub>
 
-- `league` required; `date` (YYYY-MM-DD) defaults to today in US Eastern time; optional `team_name` filters games
+- `league` required; `date` (YYYY-MM-DD) defaults to today in US Eastern time; optional `team_name` filters games with accent- and Latin-letter-folded matching while preserving provider names
 - Returns home/away teams, score, status, period or clock, and UTC start time. Empty results carry `reason`, `emptyReason` (`no_games` or `no_team_matches`), and `notice`
 - `limit` defaults to 100 (max 200) and `offset` to 0; responses include `availableGames`, `totalReturned`, `effectiveLimit`, `offset`, `truncated`, and `nextOffset`
 
@@ -73,10 +73,10 @@ The [sports-guide](./skills/sports-guide/SKILL.md) covers complete fixture range
 
 ### `sports_get_schedule` <sub>tool</sub>
 
-- `league` required; optional `team_name`, `date_from`/`date_to`, `limit` (default 100, max 200), and `offset` (default 0). A single date bound requests that day; reversed dates fail
-- Returns home/away teams and scores, status, UTC start time, venue, and source. A partial `team_name` must identify one team: `ambiguous_team` lists candidates, `team_not_found` means no match
+- `league` required; optional `team_name`, `date_from`/`date_to`, `limit` (default 100, max 200), and `offset` (default 0 for dated and league-wide requests; undated team schedules longer than `limit` anchor near today when `offset` is omitted, with `offset: 0` starting at the beginning). A single date bound requests that day; reversed dates fail
+- Returns home/away teams and scores, status, UTC start time, venue, and source. A partial `team_name` folds accents and Latin letter variants and must identify one team: `ambiguous_team` lists candidates, `team_not_found` means no match
 - Dated requests cover at most seven days. Responses include `requestedDateFrom`/`requestedDateTo`, `servedDateFrom`/`servedDateTo`, `availableGames`, `effectiveLimit`, `offset`, and `truncated`; follow `nextOffset`, then `nextDateFrom` as `date_from`
-- Undated MLB team requests page the current year's regular season and postseason. If there are no finals they include the previous season, and if there are no future fixtures they include the next. Check `scope` and `unavailableSeasons` for coverage. Supply dates for spring training
+- Undated MLB team requests page the current year's regular season and postseason. If there are no finals they include the previous season, and if there are no future fixtures they include the next. Check `scope`, `unavailableSeasons`, and `notice` for coverage and undated `nextOffset` continuation. Supply dates for spring training
 
 ---
 
@@ -100,9 +100,9 @@ The [sports-guide](./skills/sports-guide/SKILL.md) covers complete fixture range
 
 ### `sports_get_team` <sub>tool</sub>
 
-- `league` and `team_name` required; exact names or abbreviations win, otherwise a partial name must identify one team (`ambiguous_team` lists candidates, `team_not_found` means no match)
+- `league` and `team_name` required; matching folds accents and Latin letter variants, exact names or abbreviations win, otherwise a partial name must identify one team (`ambiguous_team` lists candidates, `team_not_found` means no match)
 - Returns metadata, active roster, up to 5 recent finals and up to 3 upcoming fixtures. MLB uses the same seasons as an undated team schedule
-- `team.record` carries ESPN's available overall, home and road summaries. `team.standingSummary` preserves ESPN's wording, which can name a different competition. Both fields are null for MLB
+- `team.record` carries ESPN's available overall, home and road summaries (`W-L-OTL` for NHL from item stats when present, falling back to `summary`). `team.standingSummary` preserves ESPN's wording, which can name a different competition. Both fields are null for MLB
 - NFL rosters exclude injured-reserve/out, suspended, and practice-squad players; missing jerseys and venues are null
 
 ---

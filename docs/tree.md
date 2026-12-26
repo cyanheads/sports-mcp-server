@@ -1,6 +1,6 @@
 # sports-mcp-server - Directory Structure
 
-Generated on: 2026-12-25 23:50:20
+Generated on: 2026-12-26 23:32:38
 
 ```text
 sports-mcp-server/
@@ -206,6 +206,8 @@ sports-mcp-server/
 │   │   ├── espn-calendar.json
 │   │   ├── README.md
 │   │   └── runtime-probe.cjs
+│   ├── helpers/
+│   │   └── tool-result.ts
 │   ├── packaging/
 │   │   ├── dockerfile.test.ts
 │   │   ├── start-runtime.test.ts
@@ -220,6 +222,7 @@ sports-mcp-server/
 │   │   ├── mlb-enrichment.test.ts
 │   │   ├── mlb-service.test.ts
 │   │   ├── provider-requests.test.ts
+│   │   ├── team-resolver.test.ts
 │   │   └── thesportsdb-service.test.ts
 │   ├── tools/
 │   │   ├── calendar-contract.test.ts
