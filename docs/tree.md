@@ -1,6 +1,6 @@
 # sports-mcp-server - Directory Structure
 
-Generated on: 2026-11-20 22:09:42
+Generated on: 2026-12-25 23:50:20
 
 ```text
 sports-mcp-server/
@@ -179,7 +179,9 @@ sports-mcp-server/
 │   │   ├── date-window.ts
 │   │   ├── fetch-provider-text.ts
 │   │   ├── provider-errors.ts
+│   │   ├── standing-totals.ts
 │   │   ├── team-resolver.ts
+│   │   ├── team-search.ts
 │   │   └── types.ts
 │   └── index.ts
 ├── tests/
@@ -206,7 +208,8 @@ sports-mcp-server/
 │   │   └── runtime-probe.cjs
 │   ├── packaging/
 │   │   ├── dockerfile.test.ts
-│   │   └── start-runtime.test.ts
+│   │   ├── start-runtime.test.ts
+│   │   └── usage-reporting.test.ts
 │   ├── prompts/
 │   ├── resources/
 │   ├── scripts/
@@ -229,7 +232,8 @@ sports-mcp-server/
 │   │   ├── sports-get-schedule.tool.test.ts
 │   │   ├── sports-get-scores.tool.test.ts
 │   │   ├── sports-get-standings.tool.test.ts
-│   │   └── sports-get-team.tool.test.ts
+│   │   ├── sports-get-team.tool.test.ts
+│   │   └── team-discovery.test.ts
 │   └── session-mode.test.ts
 ├── .dockerignore
 ├── .env.example
@@ -253,6 +257,7 @@ sports-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
