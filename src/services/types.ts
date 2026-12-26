@@ -76,6 +76,8 @@ export interface GamePerson {
 /** A normalized team record from any source. */
 export interface NormalizedTeam {
   abbreviation: string;
+  /** Optional provider-supplied alternate names used internally for cross-provider linking. */
+  alternateNames?: readonly string[];
   displayName: string;
   espnId: string | null;
   id: string;

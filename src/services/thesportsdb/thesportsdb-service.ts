@@ -126,6 +126,13 @@ export class TheSportsDbService {
   }
 
   private normalizeTeam(t: Record<string, unknown>): NormalizedTeam {
+    const alternateNames =
+      typeof t.strTeamAlternate === 'string'
+        ? t.strTeamAlternate
+            .split(',')
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+        : [];
     return {
       id: `tsdb:${String(t.idTeam ?? '')}`,
       espnId:
@@ -148,6 +155,7 @@ export class TheSportsDbService {
       venueId: t.idVenue != null ? String(t.idVenue) : null,
       venueName: t.strStadium != null && String(t.strStadium) !== '' ? String(t.strStadium) : null,
       source: 'thesportsdb' as const,
+      ...(alternateNames.length ? { alternateNames } : {}),
     };
   }
 

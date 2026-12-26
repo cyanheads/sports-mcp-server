@@ -48,7 +48,7 @@ export const sportsFindTeam = tool('sports_find_team', {
             displayName: z.string().describe('Full display name (e.g. "Seattle Seahawks").'),
             league: z.string().describe('Original provider league label.'),
             leagueKey: LEAGUE_ENUM.nullable().describe(
-              'Supported league for follow-up calls, or null when the provider league is unmapped.',
+              'Supported league for follow-up calls, or null when the provider league is unmapped or the team did not match the follow-up league inventory.',
             ),
             logoUrl: z
               .string()

@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { easternToday } from '@/services/date-window.js';
 import { getEspnService } from '@/services/espn/espn-service.js';
 import { getMlbService } from '@/services/mlb/mlb-service.js';
+import { foldTeamText } from '@/services/team-resolver.js';
 import { LEAGUE_ROUTES } from '@/services/types.js';
 import { formatGameRow } from '../format-game-row.js';
 import { inline } from '../formatting.js';
@@ -167,13 +168,13 @@ export const sportsGetScores = tool('sports_get_scores', {
     const providerGames = games.length;
     const teamFilter = input.team_name?.trim();
     if (teamFilter) {
-      const q = teamFilter.toLowerCase();
+      const q = foldTeamText(teamFilter);
       games = games.filter(
         (g) =>
-          g.homeTeam.name.toLowerCase().includes(q) ||
-          g.awayTeam.name.toLowerCase().includes(q) ||
-          g.homeTeam.abbreviation.toLowerCase() === q ||
-          g.awayTeam.abbreviation.toLowerCase() === q,
+          foldTeamText(g.homeTeam.name).includes(q) ||
+          foldTeamText(g.awayTeam.name).includes(q) ||
+          foldTeamText(g.homeTeam.abbreviation) === q ||
+          foldTeamText(g.awayTeam.abbreviation) === q,
       );
     }
 

@@ -4,19 +4,43 @@
  */
 import type { NormalizedTeam } from './types.js';
 
+const LATIN_FOLD = new Map<string, string>([
+  ['ø', 'o'],
+  ['ł', 'l'],
+  ['đ', 'd'],
+  ['ð', 'd'],
+  ['ß', 'ss'],
+  ['æ', 'ae'],
+  ['œ', 'oe'],
+  ['ı', 'i'],
+]);
+
+/**
+ * Fold case, combining diacritics, and non-NFD Latin letters for team-name comparison.
+ * Strips pre-existing combining marks before NFD so unsorted mark runs stay linear-time.
+ */
+export function foldTeamText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\p{M}+/gu, '')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .replace(/[øłđðßæœı]/g, (ch) => LATIN_FOLD.get(ch) ?? ch);
+}
+
 /** Prefer exact full names/abbreviations, otherwise retain every partial-name candidate. */
 export function teamCandidates(teams: NormalizedTeam[], selector: string): NormalizedTeam[] {
-  const query = selector.trim().toLowerCase();
+  const query = foldTeamText(selector.trim());
   const exact = teams.filter(
-    (team) => team.displayName.toLowerCase() === query || team.abbreviation.toLowerCase() === query,
+    (team) => foldTeamText(team.displayName) === query || foldTeamText(team.abbreviation) === query,
   );
   return exact.length
     ? exact
     : teams.filter(
         (team) =>
-          team.name.toLowerCase().includes(query) ||
-          team.displayName.toLowerCase().includes(query) ||
-          team.location.toLowerCase().includes(query),
+          foldTeamText(team.name).includes(query) ||
+          foldTeamText(team.displayName).includes(query) ||
+          foldTeamText(team.location).includes(query),
       );
 }
 
@@ -27,10 +51,11 @@ export function ambiguityDetails(candidates: NormalizedTeam[]) {
     abbreviation: team.abbreviation,
     id: team.id,
   }));
+  const firstName = foldTeamText(records[0]?.name ?? '');
+  const firstAbbr = foldTeamText(records[0]?.abbreviation ?? '');
   const indistinguishable = records.every(
     (team) =>
-      team.name.toLowerCase() === records[0]?.name.toLowerCase() &&
-      team.abbreviation.toLowerCase() === records[0]?.abbreviation.toLowerCase(),
+      foldTeamText(team.name) === firstName && foldTeamText(team.abbreviation) === firstAbbr,
   );
   const guidance = indistinguishable
     ? 'Full names and abbreviations cannot distinguish these records. Team IDs are for reference only'
