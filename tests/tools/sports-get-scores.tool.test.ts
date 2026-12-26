@@ -18,6 +18,7 @@ vi.mock('@/services/mlb/mlb-service.js', () => ({
 import { sportsGetScores } from '@/mcp-server/tools/definitions/sports-get-scores.tool.js';
 import { getEspnService } from '@/services/espn/espn-service.js';
 import { getMlbService } from '@/services/mlb/mlb-service.js';
+import { firstText, structured } from '../helpers/tool-result.js';
 
 /** Minimal valid NormalizedGame fixture. */
 function makeGame(overrides: Partial<NormalizedGame> = {}): NormalizedGame {
@@ -43,8 +44,12 @@ describe('sportsGetScores', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getEspnService).mockReturnValue(mockEspnSvc as ReturnType<typeof getEspnService>);
-    vi.mocked(getMlbService).mockReturnValue(mockMlbSvc as ReturnType<typeof getMlbService>);
+    vi.mocked(getEspnService).mockReturnValue(
+      mockEspnSvc as unknown as ReturnType<typeof getEspnService>,
+    );
+    vi.mocked(getMlbService).mockReturnValue(
+      mockMlbSvc as unknown as ReturnType<typeof getMlbService>,
+    );
   });
 
   it('returns games for an ESPN league (nfl)', async () => {
@@ -56,7 +61,10 @@ describe('sportsGetScores', () => {
     const result = await sportsGetScores.handler(input, ctx);
 
     expect(result.games).toHaveLength(1);
-    expect(result.games[0].id).toBe('espn:12345');
+    const [first] = result.games;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected game');
+    expect(first.id).toBe('espn:12345');
     expect(result.league).toBe('nfl');
     expect(result.date).toBe('2026-06-04');
     expect(mockEspnSvc.getScoreboard).toHaveBeenCalledWith('football', 'nfl', '2026-06-04', ctx);
@@ -79,7 +87,8 @@ describe('sportsGetScores', () => {
         team_name: 'SEA',
         offset,
       });
-      const rows = result.structuredContent.games as NormalizedGame[];
+      const body = structured(result);
+      const rows = body.games as NormalizedGame[];
       expect(result.structuredContent).toMatchObject({
         availableGames: 205,
         totalReturned: Math.min(100, 205 - offset),
@@ -88,7 +97,7 @@ describe('sportsGetScores', () => {
         truncated: offset < 200,
       });
       expect(JSON.stringify(result.content)).toContain('availableGames');
-      if (offset < 200) expect(result.structuredContent.nextOffset).toBe(offset + 100);
+      if (offset < 200) expect(body.nextOffset).toBe(offset + 100);
       else expect(result.structuredContent).not.toHaveProperty('nextOffset');
       if (offset === 205) {
         expect(rows).toEqual([]);
@@ -122,7 +131,10 @@ describe('sportsGetScores', () => {
     const input = sportsGetScores.input.parse({ league: 'mlb', date: '2026-06-04' });
     const result = await sportsGetScores.handler(input, ctx);
 
-    expect(result.games[0].source).toBe('mlbstats');
+    const [first] = result.games;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected game');
+    expect(first.source).toBe('mlbstats');
     expect(mockMlbSvc.getSchedule).toHaveBeenCalled();
     expect(mockEspnSvc.getScoreboard).not.toHaveBeenCalled();
   });
@@ -142,7 +154,86 @@ describe('sportsGetScores', () => {
     const result = await sportsGetScores.handler(input, ctx);
 
     expect(result.games).toHaveLength(1);
-    expect(result.games[0].awayTeam.name).toBe('Seattle Mariners');
+    const [first] = result.games;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected game');
+    expect(first.awayTeam.name).toBe('Seattle Mariners');
+  });
+
+  it('matches accented and ASCII team_name filters in both directions while preserving provider names', async () => {
+    const laligaSlate: NormalizedGame[] = [
+      makeGame({
+        id: 'espn:401882759',
+        shortName: 'MCF @ RAY',
+        homeTeam: { id: 'espn:101', name: 'Rayo Vallecano', abbreviation: 'RAY', score: '3' },
+        awayTeam: { id: 'espn:99', name: 'Málaga', abbreviation: 'MCF', score: '2' },
+        startTimeUtc: '2026-12-20T13:00Z',
+        venue: 'Estadio de Vallecas',
+      }),
+      makeGame({
+        id: 'espn:401882764',
+        shortName: 'ATM @ CEL',
+        homeTeam: { id: 'espn:85', name: 'Celta Vigo', abbreviation: 'CEL', score: '0' },
+        awayTeam: { id: 'espn:1068', name: 'Atlético Madrid', abbreviation: 'ATM', score: '2' },
+        startTimeUtc: '2026-12-20T15:15Z',
+        venue: 'Balaidos',
+      }),
+      makeGame({
+        id: 'espn:401882766',
+        shortName: 'ELC @ ALA',
+        homeTeam: { id: 'espn:96', name: 'Alavés', abbreviation: 'ALA', score: '2' },
+        awayTeam: { id: 'espn:3751', name: 'Elche', abbreviation: 'ELC', score: '0' },
+        startTimeUtc: '2026-12-20T17:30Z',
+        venue: 'Mendizorrotza',
+      }),
+    ];
+    mockEspnSvc.getScoreboard.mockResolvedValue(laligaSlate);
+
+    for (const [filter, expectedId, expectedName] of [
+      ['Atletico Madrid', 'espn:401882764', 'Atlético Madrid'],
+      ['Alaves', 'espn:401882766', 'Alavés'],
+      ['Malaga', 'espn:401882759', 'Málaga'],
+    ] as const) {
+      const result = await runToolContract(sportsGetScores, {
+        league: 'laliga',
+        date: '2026-12-20',
+        team_name: filter,
+      });
+      expect(result.structuredContent).toMatchObject({
+        availableGames: 1,
+        totalReturned: 1,
+        games: [{ id: expectedId }],
+      });
+      const text = JSON.stringify(result.content);
+      expect(text).toContain(expectedName);
+      expect(JSON.stringify(result.structuredContent)).toContain(expectedName);
+    }
+
+    const uclSlate: NormalizedGame[] = [
+      makeGame({
+        id: 'espn:700001',
+        shortName: 'FEN @ BODO',
+        homeTeam: { id: 'espn:2980', name: 'Bodo/Glimt', abbreviation: 'BODO', score: '2' },
+        awayTeam: { id: 'espn:436', name: 'Fenerbahce', abbreviation: 'FEN', score: '1' },
+      }),
+    ];
+    mockEspnSvc.getScoreboard.mockResolvedValue(uclSlate);
+
+    for (const [filter, preserved] of [
+      ['Bodø/Glimt', 'Bodo/Glimt'],
+      ['Fenerbahçe', 'Fenerbahce'],
+    ] as const) {
+      const result = await runToolContract(sportsGetScores, {
+        league: 'ucl',
+        date: '2026-12-20',
+        team_name: filter,
+      });
+      expect(result.structuredContent).toMatchObject({
+        availableGames: 1,
+        games: [{ id: 'espn:700001' }],
+      });
+      expect(JSON.stringify(result.content)).toContain(preserved);
+    }
   });
 
   it('returns reason when no games found', async () => {
@@ -164,8 +255,7 @@ describe('sportsGetScores', () => {
       league: 'nfl',
     };
     const blocks = sportsGetScores.format!(result);
-    expect(blocks[0].type).toBe('text');
-    const text = blocks[0].text;
+    const text = firstText(blocks);
     expect(text).toContain('espn:12345');
     expect(text).toContain('NYY');
     expect(text).toContain('SEA');

@@ -17,6 +17,7 @@ vi.mock('@/services/mlb/mlb-service.js', () => ({
 import { sportsGetTeam } from '@/mcp-server/tools/definitions/sports-get-team.tool.js';
 import { getEspnService } from '@/services/espn/espn-service.js';
 import { getMlbService } from '@/services/mlb/mlb-service.js';
+import { firstText } from '../helpers/tool-result.js';
 
 function makeTeam(overrides: Partial<NormalizedTeam> = {}): NormalizedTeam {
   return {
@@ -69,8 +70,12 @@ describe('sportsGetTeam', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getEspnService).mockReturnValue(mockEspnSvc as ReturnType<typeof getEspnService>);
-    vi.mocked(getMlbService).mockReturnValue(mockMlbSvc as ReturnType<typeof getMlbService>);
+    vi.mocked(getEspnService).mockReturnValue(
+      mockEspnSvc as unknown as ReturnType<typeof getEspnService>,
+    );
+    vi.mocked(getMlbService).mockReturnValue(
+      mockMlbSvc as unknown as ReturnType<typeof getMlbService>,
+    );
   });
 
   it.each(['', '   '])('rejects blank team_name %j', (team_name) => {
@@ -93,7 +98,10 @@ describe('sportsGetTeam', () => {
 
     expect(result.team.name).toBe('Seahawks');
     expect(result.roster).toHaveLength(1);
-    expect(result.roster[0].name).toBe('Geno Smith');
+    const [first] = result.roster;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected roster entry');
+    expect(first.name).toBe('Geno Smith');
     expect(result.upcomingFixtures).toHaveLength(1);
   });
   it('delivers active roster positions, missing jerseys, and venue on both surfaces', async () => {
@@ -173,8 +181,7 @@ describe('sportsGetTeam', () => {
       upcomingFixtures: [makeGame()],
     };
     const blocks = sportsGetTeam.format!(result);
-    expect(blocks[0].type).toBe('text');
-    const text = blocks[0].text;
+    const text = firstText(blocks);
     expect(text).toContain('Seattle Seahawks');
     expect(text).toContain('espn:26');
     expect(text).toContain('Geno Smith');
@@ -228,10 +235,53 @@ describe('sportsGetTeam', () => {
       'espn:future-1',
       'espn:future-2',
     ]);
-    const text = sportsGetTeam.format!(result)[0].text;
+    const text = firstText(sportsGetTeam.format!(result));
     for (const game of [...result.recentResults, ...result.upcomingFixtures])
       expect(text).toContain(game.id);
     expect(text).not.toContain('espn:past-2');
     expect(text).not.toContain('espn:future-3');
   });
+
+  it.each([
+    ['Seattle Kraken', '124292', '15-14-7'],
+    ['New Jersey Devils', '11', '27-11-0'],
+  ])(
+    'renders NHL W-L-OTL record identically on structuredContent and content[] for %s',
+    async (displayName, espnId, overall) => {
+      const team = makeTeam({
+        id: `espn:${espnId}`,
+        espnId,
+        name: displayName.split(' ').at(-1) ?? displayName,
+        displayName,
+        abbreviation: espnId === '11' ? 'NJD' : 'SEA',
+        league: 'nhl',
+      });
+      mockEspnSvc.getTeams.mockResolvedValue([team]);
+      mockEspnSvc.getTeamDetail.mockResolvedValue({
+        ...team,
+        record: { overall, home: null, road: null },
+        standingSummary: '12th in Western Conference',
+      });
+      mockEspnSvc.getTeamRoster.mockResolvedValue([]);
+      mockEspnSvc.getTeamSchedule.mockResolvedValue([]);
+
+      const result = await runToolContract(sportsGetTeam, {
+        league: 'nhl',
+        team_name: displayName,
+      });
+
+      expect(mockEspnSvc.getTeamDetail).toHaveBeenCalledWith(
+        'hockey',
+        'nhl',
+        espnId,
+        expect.anything(),
+      );
+      expect(result.structuredContent).toMatchObject({
+        team: { record: { overall, home: null, road: null } },
+      });
+      expect(JSON.stringify(result.content)).toContain(
+        `**Record:** Overall ${overall} | Home N/A | Road N/A`,
+      );
+    },
+  );
 });

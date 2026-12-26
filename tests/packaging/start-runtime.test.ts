@@ -42,7 +42,7 @@ it.each(['start:stdio', 'start:http'])(
     const read = (chunk: Buffer) => {
       output += String(chunk);
       const match = /SPORTS_RUNTIME (\{[^\n]+\})/.exec(output);
-      if (match) {
+      if (match?.[1]) {
         const record = JSON.parse(match[1]);
         executable = record.executable;
         serverPid = record.pid;

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sportsGetGame } from '@/mcp-server/tools/definitions/sports-get-game.tool.js';
 import * as espnModule from '@/services/espn/espn-service.js';
 import * as mlbModule from '@/services/mlb/mlb-service.js';
+import { structured } from '../helpers/tool-result.js';
 
 const capture = (name: string): { body: string; status: number } =>
   JSON.parse(
@@ -74,9 +75,12 @@ describe('sports_get_game', () => {
       leaders: [],
       game: { homeTeam: { score: null } },
     });
-    expect(
-      (result.structuredContent.scoringPlays as Array<Record<string, unknown>>)[0],
-    ).toMatchObject({ period: null, clock: null, participants: [], homeScore: null });
+    expect((structured(result).scoringPlays as Array<Record<string, unknown>>)[0]).toMatchObject({
+      period: null,
+      clock: null,
+      participants: [],
+      homeScore: null,
+    });
     expect(text(result)).toContain('Period N/A');
     expect(text(result)).toContain('Home N/A');
   });
@@ -93,7 +97,7 @@ describe('sports_get_game', () => {
     while (true) {
       const result = await runToolContract(sportsGetGame, { ...input, offset });
       expect(result.isError).not.toBe(true);
-      const page = result.structuredContent;
+      const page = structured(result);
       expect(page.totalCount).toBe(108);
       expect(page.teamStats).toEqual(all.teamStats);
       expect(page.leaders).toEqual(all.leaders);
@@ -153,7 +157,7 @@ describe('sports_get_game', () => {
       const full = await runToolContract(sportsGetGame, args);
       const page = await runToolContract(sportsGetGame, { ...args, sections: ['scoringPlays'] });
       expect(page.structuredContent).toEqual({
-        ...full.structuredContent,
+        ...structured(full),
         periodScores: [],
         teamStats: [],
         leaders: [],
@@ -178,7 +182,7 @@ describe('sports_get_game', () => {
     const selected = await runToolContract(sportsGetGame, { ...args, sections: ['teamStats'] });
     expect(selected.structuredContent).toMatchObject({
       game: { id: input.game_id },
-      teamStats: full.structuredContent.teamStats,
+      teamStats: structured(full).teamStats,
       periodScores: [],
       leaders: [],
       scoringPlays: [],
@@ -201,7 +205,12 @@ describe('sports_get_game', () => {
   it('distinguishes selected empty sections from an empty selector on a scheduled game', async () => {
     serve('nfl-future-summary');
     const args = { league: 'nfl', game_id: 'espn:401872996' };
-    const keys = ['periodScores', 'teamStats', 'leaders', 'scoringPlays'];
+    const keys: Array<'periodScores' | 'teamStats' | 'leaders' | 'scoringPlays'> = [
+      'periodScores',
+      'teamStats',
+      'leaders',
+      'scoringPlays',
+    ];
     const full = await runToolContract(sportsGetGame, args);
     const all = await runToolContract(sportsGetGame, { ...args, sections: keys });
     expect(all.structuredContent).toEqual(full.structuredContent);
@@ -298,16 +307,19 @@ describe('sports_get_game', () => {
     { game_id: 'espn:1' },
   ])('rejects invalid input before fetching: %j', async (args) => {
     const fetch = serve('nba-summary');
-    const result = await runToolContract(sportsGetGame, args);
+    const result = await runToolContract(
+      sportsGetGame,
+      args as unknown as Parameters<typeof runToolContract<typeof sportsGetGame>>[1],
+    );
     expect(result.isError).toBe(true);
-    expect(result.structuredContent.error).toMatchObject({ code: JsonRpcErrorCode.InvalidParams });
+    expect(structured(result).error).toMatchObject({ code: JsonRpcErrorCode.InvalidParams });
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it('returns compatible-source recovery on both surfaces', async () => {
     const fetch = serve('nba-summary');
     const result = await runToolContract(sportsGetGame, { league: 'nfl', game_id: 'mlb:849809' });
-    expect(result.structuredContent.error).toMatchObject({
+    expect(structured(result).error).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
       data: {
         reason: 'incompatible_game_source',
@@ -324,7 +336,7 @@ describe('sports_get_game', () => {
       league: 'nfl',
       game_id: 'espn:999999999999',
     });
-    expect(result.structuredContent.error).toMatchObject({
+    expect(structured(result).error).toMatchObject({
       code: JsonRpcErrorCode.NotFound,
       data: { reason: 'game_not_found', recovery: { hint: sportsGetGame.errors?.[1]?.recovery } },
     });
@@ -336,7 +348,7 @@ describe('sports_get_game', () => {
     async (game_id) => {
       const fetch = serve('mlb-unknown-feed');
       const result = await runToolContract(sportsGetGame, { league: 'mlb', game_id });
-      expect(result.structuredContent.error).toMatchObject({
+      expect(structured(result).error).toMatchObject({
         code: JsonRpcErrorCode.NotFound,
         data: {
           reason: 'game_not_found',
@@ -368,7 +380,7 @@ describe('sports_get_game', () => {
     caller.abort();
     const result = await pending;
     expect(result.isError).toBe(true);
-    expect(result.structuredContent.error).toMatchObject({
+    expect(structured(result).error).toMatchObject({
       code: JsonRpcErrorCode.RequestCancelled,
     });
     expect(text(result)).toMatch(/cancel|abort/i);

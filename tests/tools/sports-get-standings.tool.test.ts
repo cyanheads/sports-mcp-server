@@ -17,6 +17,7 @@ vi.mock('@/services/mlb/mlb-service.js', () => ({
 import { sportsGetStandings } from '@/mcp-server/tools/definitions/sports-get-standings.tool.js';
 import { getEspnService } from '@/services/espn/espn-service.js';
 import { getMlbService } from '@/services/mlb/mlb-service.js';
+import { firstText, structured } from '../helpers/tool-result.js';
 
 function makeStanding(overrides: Partial<NormalizedStanding> = {}): NormalizedStanding {
   return {
@@ -48,8 +49,12 @@ describe('sportsGetStandings', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getEspnService).mockReturnValue(mockEspnSvc as ReturnType<typeof getEspnService>);
-    vi.mocked(getMlbService).mockReturnValue(mockMlbSvc as ReturnType<typeof getMlbService>);
+    vi.mocked(getEspnService).mockReturnValue(
+      mockEspnSvc as unknown as ReturnType<typeof getEspnService>,
+    );
+    vi.mocked(getMlbService).mockReturnValue(
+      mockMlbSvc as unknown as ReturnType<typeof getMlbService>,
+    );
   });
 
   it('returns ESPN standings for NFL', async () => {
@@ -61,11 +66,14 @@ describe('sportsGetStandings', () => {
     const result = await sportsGetStandings.handler(input, ctx);
 
     expect(result.standings).toHaveLength(1);
-    expect(result.standings[0].team.abbreviation).toBe('KC');
+    const [first] = result.standings;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected standing');
+    expect(first.team.abbreviation).toBe('KC');
     expect(result.source).toBe('espn');
     expect(mockEspnSvc.getStandings).toHaveBeenCalledWith('football', 'nfl', null, ctx);
   });
-  it.each(['epl', 'nhl', 'mlb'])(
+  it.each(['epl', 'nhl', 'mlb'] as const)(
     'renders %s scoring totals and provider markers on a continuation',
     async (league) => {
       const stats = {
@@ -115,7 +123,8 @@ describe('sportsGetStandings', () => {
         offset,
       });
       expect(result.isError).not.toBe(true);
-      const rows = result.structuredContent.standings as NormalizedStanding[];
+      const body = structured(result);
+      const rows = body.standings as NormalizedStanding[];
       expect(result.structuredContent).toMatchObject({
         availableStandings: 205,
         totalReturned: Math.min(100, 205 - offset),
@@ -124,7 +133,7 @@ describe('sportsGetStandings', () => {
         truncated: offset < 200,
       });
       expect(JSON.stringify(result.content)).toContain('availableStandings');
-      if (offset < 200) expect(result.structuredContent.nextOffset).toBe(offset + 100);
+      if (offset < 200) expect(body.nextOffset).toBe(offset + 100);
       else expect(result.structuredContent).not.toHaveProperty('nextOffset');
       if (offset === 100) expect(rows[0]).toMatchObject({ rank: 101, group: 'A' });
       if (offset === 205) expect(JSON.stringify(result.content)).toContain('past');
@@ -237,8 +246,7 @@ describe('sportsGetStandings', () => {
       source: 'espn' as const,
     };
     const blocks = sportsGetStandings.format!(result);
-    expect(blocks[0].type).toBe('text');
-    const text = blocks[0].text;
+    const text = firstText(blocks);
     expect(text).toContain('KC');
     expect(text).toContain('Kansas City Chiefs');
     expect(text).toContain('14W');

@@ -29,14 +29,21 @@ const routes = new Map([
 ]);
 
 const calls: string[] = [];
+const tsdbCalls: string[] = [];
 function install(
   teams: unknown[] | Record<string, unknown>,
   override?: (league: string, signal: AbortSignal) => Response | Promise<Response> | undefined,
+  tsdbOverride?: (url: URL, signal: AbortSignal) => Response | Promise<Response> | undefined,
 ) {
-  vi.stubGlobal('fetch', async (input: URL | string, { signal }: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
-    if (url.hostname === 'www.thesportsdb.com')
+    const signal = init?.signal;
+    if (url.hostname === 'www.thesportsdb.com') {
+      tsdbCalls.push(url.searchParams.get('t') ?? url.pathname);
+      const tsdbResponse = tsdbOverride?.(url, signal!);
+      if (tsdbResponse) return tsdbResponse;
       return Response.json(Array.isArray(teams) ? { teams } : teams);
+    }
     const league =
       url.hostname === 'statsapi.mlb.com' ? 'statsapi' : url.pathname.split('/').at(-2)!;
     calls.push(league);
@@ -51,6 +58,7 @@ function install(
 
 beforeEach(() => {
   calls.length = 0;
+  tsdbCalls.length = 0;
   vi.spyOn(espn, 'getEspnService').mockReturnValue(new espn.EspnService());
   vi.spyOn(mlb, 'getMlbService').mockReturnValue(new mlb.MlbService());
   vi.spyOn(tsdb, 'getTheSportsDbService').mockReturnValue(new tsdb.TheSportsDbService());
@@ -370,5 +378,757 @@ describe('team discovery', () => {
     });
     expect(JSON.stringify(result.content)).toContain('Emirates Stadium');
     expect(JSON.stringify(result.content)).toContain(arsenal.strBadge);
+  });
+
+  it.each([
+    {
+      query: 'Inter Milan',
+      league: 'seriea' as const,
+      espnSlug: 'ita.1',
+      tsdbTeam: {
+        idTeam: '133681',
+        idESPN: '110',
+        strTeam: 'Inter Milan',
+        strTeamShort: 'INT',
+        strTeamAlternate: 'Inter, Internazionale Milano, Internazionale',
+        strLeague: 'Italian Serie A',
+        strStadium: 'Stadio Giuseppe Meazza',
+        strBadge: 'https://example.com/inter.png',
+      },
+      espnTeam: {
+        id: '110',
+        displayName: 'Internazionale',
+        name: 'Internazionale',
+        abbreviation: 'INT',
+      },
+      expectedDisplay: 'Internazionale',
+      expectedAbbr: 'INT',
+    },
+    {
+      query: 'Athletic Bilbao',
+      league: 'laliga' as const,
+      espnSlug: 'esp.1',
+      tsdbTeam: {
+        idTeam: '133727',
+        idESPN: '93',
+        strTeam: 'Athletic Bilbao',
+        strTeamShort: 'ATH',
+        strTeamAlternate: 'Ath Bilbao, Athletic Club',
+        strLeague: 'Spanish La Liga',
+        strStadium: 'San Mamés Barria',
+        strBadge: 'https://example.com/athletic.png',
+      },
+      espnTeam: {
+        id: '93',
+        displayName: 'Athletic Club',
+        name: 'Athletic Club',
+        abbreviation: 'ATH',
+      },
+      expectedDisplay: 'Athletic Club',
+      expectedAbbr: 'ATH',
+    },
+    {
+      query: 'FC Koln',
+      league: 'bundesliga' as const,
+      espnSlug: 'ger.1',
+      tsdbTeam: {
+        idTeam: '133654',
+        idESPN: '122',
+        strTeam: 'Köln',
+        strTeamShort: '',
+        strTeamAlternate: '1. FC Köln, FC Koeln, Cologne',
+        strLeague: 'German Bundesliga',
+        strStadium: 'RheinEnergieStadion',
+        strBadge: 'https://example.com/koln.png',
+      },
+      espnTeam: { id: '122', displayName: 'FC Cologne', name: 'FC Cologne', abbreviation: 'KOE' },
+      expectedDisplay: 'FC Cologne',
+      expectedAbbr: 'KOE',
+    },
+    {
+      query: 'Rennes',
+      league: 'ligue1' as const,
+      espnSlug: 'fra.1',
+      tsdbTeam: {
+        idTeam: '133719',
+        idESPN: '169',
+        strTeam: 'Rennes',
+        strTeamShort: 'REN',
+        strTeamAlternate: 'Stade Rennais',
+        strLeague: 'French Ligue 1',
+        strStadium: 'Roazhon Park',
+        strBadge: 'https://example.com/rennes.png',
+      },
+      espnTeam: {
+        id: '169',
+        displayName: 'Stade Rennais',
+        name: 'Stade Rennais',
+        abbreviation: 'REN',
+      },
+      expectedDisplay: 'Stade Rennais',
+      expectedAbbr: 'REN',
+    },
+    {
+      query: 'Los Angeles FC',
+      league: 'mls' as const,
+      espnSlug: 'usa.1',
+      tsdbTeam: {
+        idTeam: '136050',
+        idESPN: '18966',
+        strTeam: 'Los Angeles FC',
+        strTeamShort: '',
+        strTeamAlternate: 'LAFC',
+        strLeague: 'American Major League Soccer',
+        strStadium: 'BMO Stadium',
+        strBadge: 'https://example.com/lafc.png',
+      },
+      espnTeam: { id: '18966', displayName: 'LAFC', name: 'LAFC', abbreviation: 'LAFC' },
+      expectedDisplay: 'LAFC',
+      expectedAbbr: 'LAFC',
+    },
+    {
+      query: 'Borussia Monchengladbach',
+      league: 'bundesliga' as const,
+      espnSlug: 'ger.1',
+      tsdbTeam: {
+        idTeam: '134779',
+        idESPN: '268',
+        strTeam: 'Borussia Mönchengladbach',
+        strTeamShort: '',
+        strTeamAlternate: 'Mönchengladbach, Gladbach',
+        strLeague: 'German Bundesliga',
+        strStadium: 'Stadion im Borussia-Park',
+        strBadge: 'https://example.com/bmg.png',
+      },
+      espnTeam: {
+        id: '268',
+        displayName: 'Borussia Mönchengladbach',
+        name: 'Borussia Mönchengladbach',
+        abbreviation: 'BMG',
+      },
+      expectedDisplay: 'Borussia Mönchengladbach',
+      expectedAbbr: 'BMG',
+    },
+    {
+      query: 'Mainz',
+      league: 'bundesliga' as const,
+      espnSlug: 'ger.1',
+      tsdbTeam: {
+        idTeam: '133665',
+        idESPN: '2950',
+        strTeam: 'Mainz',
+        strTeamShort: '',
+        strTeamAlternate: 'FSV Mainz 05, Mainz 05',
+        strLeague: 'German Bundesliga',
+        strStadium: 'MEWA ARENA',
+        strBadge: 'https://example.com/mainz.png',
+      },
+      espnTeam: { id: '2950', displayName: 'Mainz', name: 'Mainz', abbreviation: 'M05' },
+      expectedDisplay: 'Mainz',
+      expectedAbbr: 'M05',
+    },
+  ])(
+    'adopts ESPN displayName and blank abbreviations for $query while keeping TSDB metadata',
+    async ({ query, league, espnSlug, tsdbTeam, espnTeam, expectedDisplay, expectedAbbr }) => {
+      install([tsdbTeam], (slug) =>
+        slug === espnSlug
+          ? Response.json({ sports: [{ leagues: [{ teams: [{ team: espnTeam }] }] }] })
+          : undefined,
+      );
+      const result = await runToolContract(sportsFindTeam, { query, league });
+      expect(result.structuredContent).toMatchObject({
+        teams: [
+          {
+            id: `tsdb:${tsdbTeam.idTeam}`,
+            displayName: expectedDisplay,
+            abbreviation: expectedAbbr,
+            espnId: tsdbTeam.idESPN,
+            tsdbId: tsdbTeam.idTeam,
+            leagueKey: league,
+            league: tsdbTeam.strLeague,
+            venueName: tsdbTeam.strStadium,
+            logoUrl: tsdbTeam.strBadge,
+          },
+        ],
+        totalFound: 1,
+      });
+      const structured = result.structuredContent as { teams: Record<string, unknown>[] };
+      const teamOut = structured.teams[0];
+      expect(teamOut).not.toHaveProperty('alternateNames');
+      const text = JSON.stringify(result.content);
+      expect(text).toContain(expectedDisplay);
+      expect(text).toContain(`Abbreviation: ${expectedAbbr}`);
+      expect(text).toContain(tsdbTeam.strStadium);
+    },
+  );
+
+  it('links Los Angeles Clippers to ESPN LA Clippers via unambiguous strTeamAlternate in scoped and unscoped searches', async () => {
+    const clippersTsdb = {
+      idTeam: '134866',
+      idESPN: '0',
+      strTeam: 'Los Angeles Clippers',
+      strTeamAlternate: 'LA Clippers',
+      strTeamShort: 'LAC',
+      strLeague: 'NBA',
+      strStadium: 'Intuit Dome',
+      strBadge: 'https://example.com/clippers.png',
+    };
+    const clippersEspn = {
+      id: '12',
+      displayName: 'LA Clippers',
+      name: 'Clippers',
+      location: 'LA',
+      abbreviation: 'LAC',
+    };
+    install([clippersTsdb], (slug) =>
+      slug === 'nba'
+        ? Response.json({ sports: [{ leagues: [{ teams: [{ team: clippersEspn }] }] }] })
+        : undefined,
+    );
+
+    for (const league of [undefined, 'nba' as const]) {
+      const result = await runToolContract(sportsFindTeam, {
+        query: 'Los Angeles Clippers',
+        ...(league ? { league } : {}),
+      });
+      expect(result.structuredContent).toMatchObject({
+        teams: [
+          {
+            id: 'tsdb:134866',
+            displayName: 'LA Clippers',
+            espnId: '12',
+            tsdbId: '134866',
+            leagueKey: 'nba',
+            venueName: 'Intuit Dome',
+          },
+        ],
+        totalFound: 1,
+      });
+      expect(JSON.stringify(result.content)).toContain('LA Clippers');
+      expect(JSON.stringify(result.content)).toContain('ESPN: 12 | MLB: N/A | TSDB: 134866');
+    }
+  });
+
+  it('refuses ambiguous or conflicting-ID strTeamAlternate matches and nulls unverified leagueKey', async () => {
+    install(
+      [
+        {
+          idTeam: '2001',
+          idESPN: '0',
+          strTeam: 'Ambiguous Club',
+          strTeamAlternate: 'Club Alpha, Club Beta',
+          strLeague: 'English Premier League',
+        },
+        {
+          idTeam: '2002',
+          idESPN: '999',
+          strTeam: 'Conflicting Club',
+          strTeamAlternate: 'Club Alpha',
+          strLeague: 'English Premier League',
+        },
+        {
+          idTeam: '2003',
+          idESPN: '380',
+          strTeam: 'Relegated Club',
+          strTeamAlternate: '',
+          strLeague: 'English Premier League',
+        },
+      ],
+      (slug) =>
+        slug === 'eng.1'
+          ? Response.json({
+              sports: [
+                {
+                  leagues: [
+                    {
+                      teams: [
+                        { team: { id: '10', displayName: 'Club Alpha', abbreviation: 'ALP' } },
+                        { team: { id: '20', displayName: 'Club Beta', abbreviation: 'BET' } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            })
+          : undefined,
+    );
+
+    const result = await runToolContract(sportsFindTeam, { query: 'Club', league: 'epl' });
+    const structured = result.structuredContent as {
+      teams: Array<{
+        tsdbId: string | null;
+        espnId: string | null;
+        leagueKey: string | null;
+      }>;
+    };
+    const teams = structured.teams;
+    const byTsdb = new Map(teams.filter((t) => t.tsdbId).map((t) => [t.tsdbId, t]));
+    expect(byTsdb.get('2001')).toMatchObject({ espnId: null, leagueKey: null });
+    expect(byTsdb.get('2002')).toMatchObject({ espnId: '999', leagueKey: null });
+    expect(byTsdb.get('2003')).toMatchObject({ espnId: '380', leagueKey: null });
+    expect(teams.filter((t) => t.tsdbId === null)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ espnId: '10', leagueKey: 'epl' }),
+        expect.objectContaining({ espnId: '20', leagueKey: 'epl' }),
+      ]),
+    );
+  });
+
+  it.each([
+    [
+      '429 with Retry-After',
+      () =>
+        new Response('<!doctype html><html>rate limited</html>', {
+          status: 429,
+          headers: { 'Retry-After': '120' },
+        }),
+    ],
+    ['429 without Retry-After', () => new Response('rate limited', { status: 429 })],
+    ['503 service unavailable', () => new Response('unavailable', { status: 503 })],
+    [
+      'HTML 200 body',
+      () => new Response('<!DOCTYPE html><html><body>blocked</body></html>', { status: 200 }),
+    ],
+    ['network error', () => Promise.reject(new TypeError('network down'))],
+  ] as const)(
+    'degrades scoped league searches on transient TSDB failure (%s) and reports sources_unavailable when empty',
+    async (label, responder) => {
+      vi.useFakeTimers();
+      install(
+        [],
+        (slug) =>
+          slug === 'nfl'
+            ? Response.json({
+                sports: [
+                  {
+                    leagues: [
+                      {
+                        teams: [
+                          {
+                            team: {
+                              id: '26',
+                              displayName: 'Seattle Seahawks',
+                              name: 'Seahawks',
+                              abbreviation: 'SEA',
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              })
+            : undefined,
+        responder,
+      );
+
+      const foundPromise = runToolContract(sportsFindTeam, { query: 'Seahawks', league: 'nfl' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const found = await foundPromise;
+      expect(found.isError, label).toBeUndefined();
+      expect(found.structuredContent, label).toMatchObject({
+        teams: [{ espnId: '26', displayName: 'Seattle Seahawks', leagueKey: 'nfl' }],
+        notice: 'TheSportsDB unavailable. Retry later for TheSportsDB results.',
+      });
+      expect(JSON.stringify(found.content), label).toContain(
+        'TheSportsDB unavailable. Retry later for TheSportsDB results.',
+      );
+
+      const missedPromise = runToolContract(sportsFindTeam, {
+        query: 'Nonexistent',
+        league: 'nfl',
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const missed = await missedPromise;
+      expect(missed.isError, label).toBe(true);
+      expect(missed.structuredContent, label).toMatchObject({
+        error: {
+          data: {
+            reason: 'sources_unavailable',
+            recovery: { hint: expect.stringContaining('TheSportsDB') },
+          },
+        },
+      });
+    },
+  );
+
+  it('skips TheSportsDB completely for scoped ncaaf and ncaab searches', async () => {
+    const tsdbBomb = vi.fn(() => new Response('rate limited', { status: 429 }));
+    install(
+      [],
+      (slug) =>
+        slug === 'college-football'
+          ? Response.json({
+              sports: [
+                {
+                  leagues: [
+                    {
+                      teams: [
+                        {
+                          team: {
+                            id: '23',
+                            displayName: 'San José State Spartans',
+                            name: 'Spartans',
+                            location: 'San José State',
+                            abbreviation: 'SJSU',
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            })
+          : undefined,
+      tsdbBomb,
+    );
+
+    const ncaab = await runToolContract(sportsFindTeam, { query: 'Gonzaga', league: 'ncaab' });
+    expect(ncaab.isError).toBeUndefined();
+    expect(ncaab.structuredContent).toMatchObject({
+      teams: [{ leagueKey: 'ncaab', displayName: 'Gonzaga Bulldogs' }],
+    });
+    expect(ncaab.structuredContent).not.toHaveProperty('notice');
+
+    const ncaaf = await runToolContract(sportsFindTeam, {
+      query: 'San Jose State',
+      league: 'ncaaf',
+    });
+    expect(ncaaf.isError).toBeUndefined();
+    expect(ncaaf.structuredContent).toMatchObject({
+      teams: [{ leagueKey: 'ncaaf', displayName: 'San José State Spartans' }],
+    });
+    expect(ncaaf.structuredContent).not.toHaveProperty('notice');
+
+    const miss = await runToolContract(sportsFindTeam, {
+      query: 'No Such College Team',
+      league: 'ncaab',
+    });
+    expect(miss.isError).toBe(true);
+    expect(miss.structuredContent).toMatchObject({
+      error: { data: { reason: 'no_match' } },
+    });
+
+    expect(tsdbCalls).toEqual([]);
+    expect(tsdbBomb).not.toHaveBeenCalled();
+  });
+
+  it('bounds a hung TheSportsDB lookup in scoped searches without blocking ESPN results', async () => {
+    vi.useFakeTimers();
+    install(
+      [],
+      (slug) =>
+        slug === 'nfl'
+          ? Response.json({
+              sports: [
+                {
+                  leagues: [
+                    {
+                      teams: [
+                        {
+                          team: {
+                            id: '26',
+                            displayName: 'Seattle Seahawks',
+                            name: 'Seahawks',
+                            abbreviation: 'SEA',
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            })
+          : undefined,
+      (_url, signal) =>
+        new Promise<Response>((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        ),
+    );
+
+    const pending = runToolContract(sportsFindTeam, { query: 'Seahawks', league: 'nfl' });
+    await vi.advanceTimersByTimeAsync(4_500);
+    const result = await pending;
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      teams: [{ espnId: '26', displayName: 'Seattle Seahawks', leagueKey: 'nfl' }],
+      notice: 'TheSportsDB unavailable. Retry later for TheSportsDB results.',
+    });
+    expect(tsdbCalls).toHaveLength(1);
+  });
+
+  it('keeps scoped 401/403/400/404/422 terminal and aborts sibling ESPN fetches via stop.signal', async () => {
+    for (const status of [401, 403, 400, 404, 422]) {
+      let siblingAborted = false;
+      install(
+        [],
+        (_slug, signal) =>
+          new Promise<Response>((_, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                siblingAborted = true;
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+          }),
+        () => new Response('rejected', { status }),
+      );
+
+      await expect(
+        sportsFindTeam.handler(
+          { query: 'Arsenal', league: 'epl' },
+          createMockContext({ errors: sportsFindTeam.errors }),
+        ),
+      ).rejects.toThrow();
+      expect(siblingAborted, `status ${status}`).toBe(true);
+    }
+  });
+
+  it('keeps caller external timeout terminal even while TSDB wait is internally bounded', async () => {
+    const caller = new AbortController();
+    install(
+      [],
+      () => undefined,
+      (_url, signal) =>
+        new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          queueMicrotask(() => caller.abort(new DOMException('Caller timed out.', 'TimeoutError')));
+        }),
+    );
+    await expect(
+      sportsFindTeam.handler(
+        { query: 'Arsenal', league: 'epl' },
+        createMockContext({ signal: caller.signal, errors: sportsFindTeam.errors }),
+      ),
+    ).rejects.toMatchObject({
+      data: { errorSource: 'FetchSignalTimeout' },
+    });
+  });
+
+  it('combines accent-folded query, strTeamAlternate linking, and folded dedup across providers', async () => {
+    install(
+      [
+        {
+          idTeam: '133729',
+          idESPN: '0',
+          strTeam: 'Club Atletico de Madrid',
+          strTeamAlternate: 'Atlético Madrid, Atleti',
+          strTeamShort: '',
+          strLeague: 'Spanish La Liga',
+          strStadium: 'Riyadh Air Metropolitano',
+        },
+      ],
+      (slug) =>
+        slug === 'esp.1'
+          ? Response.json({
+              sports: [
+                {
+                  leagues: [
+                    {
+                      teams: [
+                        {
+                          team: {
+                            id: '1068',
+                            displayName: 'Atlético Madrid',
+                            name: 'Atlético Madrid',
+                            location: 'Atlético Madrid',
+                            abbreviation: 'ATM',
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            })
+          : undefined,
+    );
+
+    const linked = await runToolContract(sportsFindTeam, {
+      query: 'Atletico Madrid',
+      league: 'laliga',
+    });
+    expect(linked.isError).toBeUndefined();
+    expect(linked.structuredContent).toMatchObject({
+      teams: [
+        {
+          id: 'tsdb:133729',
+          displayName: 'Atlético Madrid',
+          abbreviation: 'ATM',
+          espnId: '1068',
+          tsdbId: '133729',
+          leagueKey: 'laliga',
+        },
+      ],
+      totalFound: 1,
+    });
+
+    // Reverse direction + TSDB 429 outage combined
+    install(
+      [],
+      (slug) =>
+        slug === 'uefa.champions'
+          ? Response.json({
+              sports: [
+                {
+                  leagues: [
+                    {
+                      teams: [
+                        { team: { id: '2980', displayName: 'Bodo/Glimt', abbreviation: 'BODO' } },
+                        { team: { id: '436', displayName: 'Fenerbahce', abbreviation: 'FEN' } },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            })
+          : undefined,
+      () => new Response('rate limited', { status: 429, headers: { 'Retry-After': '120' } }),
+    );
+
+    const bodo = await runToolContract(sportsFindTeam, { query: 'Bodø/Glimt', league: 'ucl' });
+    expect(bodo.isError).toBeUndefined();
+    expect(bodo.structuredContent).toMatchObject({
+      teams: [{ espnId: '2980', displayName: 'Bodo/Glimt', leagueKey: 'ucl' }],
+      notice: 'TheSportsDB unavailable. Retry later for TheSportsDB results.',
+    });
+
+    const fener = await runToolContract(sportsFindTeam, { query: 'Fenerbahçe', league: 'ucl' });
+    expect(fener.isError).toBeUndefined();
+    expect(fener.structuredContent).toMatchObject({
+      teams: [{ espnId: '436', displayName: 'Fenerbahce', leagueKey: 'ucl' }],
+      notice: 'TheSportsDB unavailable. Retry later for TheSportsDB results.',
+    });
+  });
+
+  it('resolves returned displayName and leagueKey in follow-up sports_get_team and sports_get_schedule without team_not_found', async () => {
+    const clippersTsdb = {
+      idTeam: '134866',
+      idESPN: '0',
+      strTeam: 'Los Angeles Clippers',
+      strTeamAlternate: 'LA Clippers',
+      strTeamShort: 'LAC',
+      strLeague: 'NBA',
+      strStadium: 'Intuit Dome',
+    };
+    const clippersEspn = {
+      id: '12',
+      displayName: 'LA Clippers',
+      name: 'Clippers',
+      location: 'LA',
+      abbreviation: 'LAC',
+    };
+    vi.stubGlobal('fetch', async (input: URL | string) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'www.thesportsdb.com') return Response.json({ teams: [clippersTsdb] });
+      if (url.pathname.endsWith('/nba/teams')) {
+        return Response.json({ sports: [{ leagues: [{ teams: [{ team: clippersEspn }] }] }] });
+      }
+      if (url.pathname.includes('/nba/teams/12/schedule')) {
+        return Response.json({ events: [] });
+      }
+      if (url.pathname.includes('/nba/teams/12')) {
+        return Response.json({ team: { ...clippersEspn, athletes: [], nextEvent: [] } });
+      }
+      return Response.json({ sports: [{ leagues: [{ teams: [] }] }] });
+    });
+
+    const found = await runToolContract(sportsFindTeam, {
+      query: 'Los Angeles Clippers',
+      league: 'nba',
+    });
+    expect(found.isError).toBeUndefined();
+    const structured = found.structuredContent as {
+      teams: Array<{ leagueKey: 'nba'; displayName: string }>;
+    };
+    const team = structured.teams[0];
+    expect(team).toMatchObject({ leagueKey: 'nba', displayName: 'LA Clippers' });
+
+    const detail = await runToolContract(sportsGetTeam, {
+      league: team!.leagueKey,
+      team_name: team!.displayName,
+    });
+    expect(detail.isError).toBeUndefined();
+
+    const schedule = await runToolContract(sportsGetSchedule, {
+      league: team!.leagueKey,
+      team_name: team!.displayName,
+      date_from: '2026-12-20',
+      date_to: '2026-12-26',
+    });
+    expect(schedule.isError).toBeUndefined();
+  });
+
+  it('preserves espnId in pass-2 aliases after follow-up displayName overwrites TSDB displayName', async () => {
+    install(
+      [
+        {
+          idTeam: '135253',
+          idESPN: '0',
+          strTeam: 'Chicago White Sox',
+          strTeamAlternate: 'White Sox',
+          strTeamShort: 'CWS',
+          strLeague: 'Major League Baseball',
+          strStadium: 'Rate Field',
+        },
+      ],
+      (slug) => {
+        if (slug === 'mlb') {
+          return Response.json({
+            sports: [
+              {
+                leagues: [
+                  {
+                    teams: [
+                      {
+                        team: {
+                          id: '4',
+                          displayName: 'Chicago White Sox',
+                          name: 'White Sox',
+                          location: 'Chicago',
+                          abbreviation: 'CHW',
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        if (slug === 'statsapi') {
+          return Response.json({
+            teams: [
+              {
+                id: 145,
+                name: 'White Sox',
+                teamName: 'White Sox',
+                abbreviation: 'CWS',
+                venue: { name: 'Rate Field' },
+              },
+            ],
+          });
+        }
+        return;
+      },
+    );
+
+    const result = await runToolContract(sportsFindTeam, { query: 'CWS', league: 'mlb' });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      teams: [
+        {
+          tsdbId: '135253',
+          mlbId: 145,
+          espnId: '4',
+          displayName: 'White Sox',
+          leagueKey: 'mlb',
+        },
+      ],
+      totalFound: 1,
+    });
+    expect(JSON.stringify(result.content)).toContain('ESPN: 4 | MLB: 145 | TSDB: 135253');
   });
 });

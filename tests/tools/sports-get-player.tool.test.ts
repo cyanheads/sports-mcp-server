@@ -13,6 +13,7 @@ vi.mock('@/services/thesportsdb/thesportsdb-service.js', () => ({
 
 import { sportsGetPlayer } from '@/mcp-server/tools/definitions/sports-get-player.tool.js';
 import { getTheSportsDbService } from '@/services/thesportsdb/thesportsdb-service.js';
+import { firstText } from '../helpers/tool-result.js';
 
 function makePlayer(overrides: Partial<NormalizedPlayer> = {}): NormalizedPlayer {
   return {
@@ -39,7 +40,7 @@ describe('sportsGetPlayer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getTheSportsDbService).mockReturnValue(
-      mockTsdbSvc as ReturnType<typeof getTheSportsDbService>,
+      mockTsdbSvc as unknown as ReturnType<typeof getTheSportsDbService>,
     );
   });
 
@@ -142,8 +143,7 @@ describe('sportsGetPlayer', () => {
       },
     };
     const blocks = sportsGetPlayer.format!(result);
-    expect(blocks[0].type).toBe('text');
-    const text = blocks[0].text;
+    const text = firstText(blocks);
     expect(text).toContain('Shohei Ohtani');
     expect(text).toContain('tsdb:34185573');
     expect(text).toContain('34185573');
@@ -162,7 +162,8 @@ describe('sportsGetPlayer', () => {
     const blocks = sportsGetPlayer.format!(result);
 
     expect(result.player.description).toBe(description);
-    expect(blocks[0].text).toContain(description);
-    expect(blocks[0].text).not.toContain(`${'A'.repeat(1000)}…`);
+    const text = firstText(blocks);
+    expect(text).toContain(description);
+    expect(text).not.toContain(`${'A'.repeat(1000)}…`);
   });
 });

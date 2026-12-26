@@ -23,8 +23,8 @@ function stubFetch(body: unknown): void {
 function makeEvent(
   opts: {
     id?: string;
-    homeScore?: string | { displayValue: string; value: number };
-    awayScore?: string | { displayValue: string; value: number };
+    homeScore?: string | { displayValue: string; value: number; winner?: boolean };
+    awayScore?: string | { displayValue: string; value: number; winner?: boolean };
     state?: string;
     statusAtEvent?: boolean; // true = put status on e.status (scoreboard); false = on comp.status
   } = {},
@@ -118,9 +118,12 @@ describe('EspnService.normalizeEvents', () => {
     const games = await svc.getScoreboard('soccer', 'eng.1', '2026-05-18', ctx);
 
     expect(games).toHaveLength(1);
-    expect(games[0].homeTeam.score).toBe('3');
-    expect(games[0].awayTeam.score).toBe('1');
-    expect(games[0].status).toBe('final');
+    const [game] = games;
+    expect(game).toBeDefined();
+    if (!game) throw new Error('Expected normalized game');
+    expect(game.homeTeam.score).toBe('3');
+    expect(game.awayTeam.score).toBe('1');
+    expect(game.status).toBe('final');
   });
 
   it('parses object scores using displayValue (schedule format)', async () => {
@@ -137,10 +140,13 @@ describe('EspnService.normalizeEvents', () => {
     const games = await svc.getTeamSchedule('soccer', 'eng.1', '359', null, ctx);
 
     expect(games).toHaveLength(1);
-    expect(games[0].homeTeam.score).toBe('2');
-    expect(games[0].awayTeam.score).toBe('1');
+    const [game] = games;
+    expect(game).toBeDefined();
+    if (!game) throw new Error('Expected normalized game');
+    expect(game.homeTeam.score).toBe('2');
+    expect(game.awayTeam.score).toBe('1');
     // Status should be resolved from comp.status when e.status is null
-    expect(games[0].status).toBe('final');
+    expect(game.status).toBe('final');
   });
 
   it('does not produce [object Object] score strings', async () => {
@@ -148,14 +154,20 @@ describe('EspnService.normalizeEvents', () => {
     stubFetch({ events: [makeEvent({ homeScore: objScore, statusAtEvent: false })] });
     const games = await svc.getTeamSchedule('soccer', 'eng.1', '359', null, ctx);
 
-    expect(games[0].homeTeam.score).not.toContain('[object');
+    const [game] = games;
+    expect(game).toBeDefined();
+    if (!game) throw new Error('Expected normalized game');
+    expect(game.homeTeam.score).not.toContain('[object');
   });
 
   it('uses status from e.status when present (scoreboard)', async () => {
     stubFetch({ events: [makeEvent({ state: 'in', statusAtEvent: true })] });
     const games = await svc.getScoreboard('soccer', 'eng.1', null, ctx);
 
-    expect(games[0].status).toBe('in-progress');
+    const [game] = games;
+    expect(game).toBeDefined();
+    if (!game) throw new Error('Expected normalized game');
+    expect(game.status).toBe('in-progress');
   });
 
   it('falls back to comp.status when e.status is null (schedule)', async () => {
@@ -165,7 +177,10 @@ describe('EspnService.normalizeEvents', () => {
     const games = await svc.getTeamSchedule('soccer', 'eng.1', '359', null, ctx);
 
     // statusAtEvent: false → status on comp, state: 'pre' → scheduled
-    expect(games[0].status).toBe('scheduled');
+    const [game] = games;
+    expect(game).toBeDefined();
+    if (!game) throw new Error('Expected normalized game');
+    expect(game.status).toBe('scheduled');
   });
 
   it('retrieves every day of a range without sending the rejected paired query', async () => {
@@ -318,6 +333,311 @@ describe('EspnService team metadata and active rosters', () => {
       [],
     );
   });
+
+  it('preserves non-NHL published record summaries verbatim including NFL ties and soccer draws', async () => {
+    stubFetch({
+      team: {
+        id: '33',
+        displayName: 'Baltimore Ravens',
+        standingSummary: '12th in American Football Conference',
+        record: {
+          items: [
+            {
+              type: 'total',
+              summary: '4-9-1',
+              stats: [
+                { name: 'wins', value: 4 },
+                { name: 'losses', value: 9 },
+                { name: 'ties', value: 1 },
+                { name: 'OTLosses', value: 1 },
+                { name: 'otLosses', value: 99 },
+              ],
+            },
+            {
+              type: 'home',
+              summary: '1-5',
+              stats: [
+                { name: 'wins', value: 1 },
+                { name: 'losses', value: 5 },
+                { name: 'ties', value: 0 },
+                { name: 'OTLosses', value: 0 },
+              ],
+            },
+            {
+              type: 'road',
+              summary: '3-4-1',
+              stats: [
+                { name: 'wins', value: 3 },
+                { name: 'losses', value: 4 },
+                { name: 'ties', value: 1 },
+                { name: 'OTLosses', value: 1 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('football', 'nfl', '33', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '4-9-1', home: '1-5', road: '3-4-1' },
+    });
+
+    stubFetch({
+      team: {
+        id: '359',
+        displayName: 'Arsenal',
+        record: {
+          items: [
+            {
+              type: 'total',
+              summary: '11-4-1',
+              stats: [
+                { name: 'wins', value: 11 },
+                { name: 'losses', value: 1 },
+                { name: 'ties', value: 4 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('soccer', 'eng.1', '359', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '11-4-1', home: null, road: null },
+    });
+  });
+
+  it('formats NHL W-L-OTL records from item stats including zero OTL and shootout losses', async () => {
+    stubFetch({
+      team: {
+        id: '124292',
+        displayName: 'Seattle Kraken',
+        standingSummary: '12th in Western Conference',
+        record: {
+          items: [
+            {
+              type: 'total',
+              description: 'Overall Record',
+              summary: '15-14',
+              stats: [
+                { name: 'losses', value: 14 },
+                { name: 'points', value: 37 },
+                { name: 'gamesPlayed', value: 36 },
+                { name: 'wins', value: 15 },
+                { name: 'ties', value: 0 },
+                { name: 'otLosses', value: 7 },
+                { name: 'shootoutLosses', value: 0 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('hockey', 'nhl', '124292', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '15-14-7', home: null, road: null },
+      standingSummary: '12th in Western Conference',
+    });
+
+    stubFetch({
+      team: {
+        id: '11',
+        displayName: 'New Jersey Devils',
+        standingSummary: '2nd in Eastern Conference',
+        record: {
+          items: [
+            {
+              type: 'total',
+              description: 'Overall Record',
+              summary: '27-11',
+              stats: [
+                { name: 'wins', value: 27 },
+                { name: 'losses', value: 11 },
+                { name: 'otLosses', value: 0 },
+                { name: 'shootoutLosses', value: 0 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('hockey', 'nhl', '11', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '27-11-0', home: null, road: null },
+    });
+
+    stubFetch({
+      team: {
+        id: '2',
+        displayName: 'Buffalo Sabres',
+        record: {
+          items: [
+            {
+              type: 'total',
+              summary: '19-13',
+              stats: [
+                { name: 'wins', value: 19 },
+                { name: 'losses', value: 13 },
+                { name: 'otLosses', value: 5 },
+                { name: 'shootoutLosses', value: 2 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('hockey', 'nhl', '2', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '19-13-5', home: null, road: null },
+    });
+  });
+
+  it('formats NHL home and road items when present and tolerates malformed sibling stats', async () => {
+    stubFetch({
+      team: {
+        id: '124292',
+        record: {
+          items: [
+            {
+              type: 'total',
+              summary: '15-14',
+              stats: [
+                null,
+                { name: 42, value: 'bad' },
+                { name: 'wins', value: 15 },
+                { name: 'losses', value: 14 },
+                { name: 'otLosses', value: 7 },
+              ],
+            },
+            {
+              type: 'home',
+              summary: '9-6',
+              stats: [
+                { name: 'wins', value: 9 },
+                { name: 'losses', value: 6 },
+                { name: 'otLosses', value: 2 },
+              ],
+            },
+            {
+              type: 'road',
+              summary: '6-8',
+              stats: [
+                { name: 'wins', value: 6 },
+                { name: 'losses', value: 8 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('hockey', 'nhl', '124292', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '15-14-7', home: '9-6-2', road: '6-8' },
+    });
+  });
+
+  it.each([
+    ['missing stats', undefined],
+    [
+      'partial stats without otLosses',
+      [
+        { name: 'wins', value: 15 },
+        { name: 'losses', value: 14 },
+      ],
+    ],
+    [
+      'negative otLosses',
+      [
+        { name: 'wins', value: 15 },
+        { name: 'losses', value: 14 },
+        { name: 'otLosses', value: -1 },
+      ],
+    ],
+    [
+      'float otLosses',
+      [
+        { name: 'wins', value: 15 },
+        { name: 'losses', value: 14 },
+        { name: 'otLosses', value: 1.5 },
+      ],
+    ],
+    [
+      'string otLosses',
+      [
+        { name: 'wins', value: 15 },
+        { name: 'losses', value: 14 },
+        { name: 'otLosses', value: '7' },
+      ],
+    ],
+    ['non-array stats', 'malformed'],
+    ['null stats', null],
+  ])('falls back to NHL summary without fabricating 0 on %s', async (_label, stats) => {
+    stubFetch({
+      team: {
+        id: '124292',
+        record: { items: [{ type: 'total', summary: '15-14', stats }] },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('hockey', 'nhl', '124292', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '15-14', home: null, road: null },
+    });
+  });
+
+  it('returns null for NHL when both stats are incomplete and summary is blank', async () => {
+    stubFetch({
+      team: {
+        id: '124292',
+        record: {
+          items: [
+            {
+              type: 'total',
+              summary: '  ',
+              stats: [{ name: 'wins', value: 15 }],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('hockey', 'nhl', '124292', createMockContext()),
+    ).resolves.toMatchObject({
+      record: null,
+    });
+  });
+
+  it('builds NHL 0-0-0 and recovers from blank summary when stats are complete', async () => {
+    stubFetch({
+      team: {
+        id: '124292',
+        record: {
+          items: [
+            {
+              type: 'total',
+              summary: '',
+              stats: [
+                { name: 'wins', value: 0 },
+                { name: 'losses', value: 0 },
+                { name: 'otLosses', value: 0 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      svc.getTeamDetail('hockey', 'nhl', '124292', createMockContext()),
+    ).resolves.toMatchObject({
+      record: { overall: '0-0-0', home: null, road: null },
+    });
+  });
 });
 
 describe('EspnService standings', () => {
@@ -441,7 +761,10 @@ describe('EspnService standings', () => {
     await expect(
       svc.getStandings('football', 'college-football', '2026', createMockContext()),
     ).resolves.toMatchObject([{ group: 'Division', wins: 5 }]);
-    expect(new URL(String(vi.mocked(fetch).mock.calls[0][0])).searchParams.has('type')).toBe(false);
+    const firstCall = vi.mocked(fetch).mock.calls[0];
+    expect(firstCall).toBeDefined();
+    if (!firstCall) throw new Error('Expected fetch call');
+    expect(new URL(String(firstCall[0])).searchParams.has('type')).toBe(false);
   });
   it.each([
     {},

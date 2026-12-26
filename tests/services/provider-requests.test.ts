@@ -16,13 +16,14 @@ import * as espnModule from '@/services/espn/espn-service.js';
 import * as mlbModule from '@/services/mlb/mlb-service.js';
 import * as tsdbModule from '@/services/thesportsdb/thesportsdb-service.js';
 import { TheSportsDbService } from '@/services/thesportsdb/thesportsdb-service.js';
+import { structured } from '../helpers/tool-result.js';
 
 const KEY = 'sentinel-paid-key-7391';
 vi.mock('@/config/server-config.js', () => ({
   getServerConfig: () => ({ theSportsDbApiKey: 'sentinel-paid-key-7391' }),
 }));
 
-const cases = [
+const cases: Array<{ name: string; call: (ctx: Context) => Promise<unknown> }> = [
   {
     name: 'ESPN',
     call: (ctx: Context) =>
@@ -33,17 +34,24 @@ const cases = [
   {
     name: 'season schedule',
     call: (ctx: Context) =>
-      sportsGetSchedule.handler(
-        { league: 'mlb', team_name: 'Mariners' },
-        { ...ctx, ...createMockContext({ errors: sportsGetSchedule.errors, signal: ctx.signal }) },
+      Promise.resolve(
+        sportsGetSchedule.handler(
+          { league: 'mlb', team_name: 'Mariners' },
+          {
+            ...ctx,
+            ...createMockContext({ errors: sportsGetSchedule.errors, signal: ctx.signal }),
+          },
+        ),
       ),
   },
   {
     name: 'season team',
     call: (ctx: Context) =>
-      sportsGetTeam.handler(
-        { league: 'mlb', team_name: 'Mariners' },
-        { ...ctx, ...createMockContext({ errors: sportsGetTeam.errors, signal: ctx.signal }) },
+      Promise.resolve(
+        sportsGetTeam.handler(
+          { league: 'mlb', team_name: 'Mariners' },
+          { ...ctx, ...createMockContext({ errors: sportsGetTeam.errors, signal: ctx.signal }) },
+        ),
       ),
   },
 ];
@@ -341,7 +349,7 @@ describe.each(cases)('$name request boundary', ({ name, call }) => {
 });
 
 describe.each([sportsGetTeam, sportsGetSchedule])('$name MLB season recovery', (definition) => {
-  const input = { league: 'mlb', team_name: 'Mariners' };
+  const input = { league: 'mlb' as const, team_name: 'Mariners' };
   it.each([400, 422, 200])(
     'keeps current games when the adjacent read fails with HTTP %i',
     async (status) => {
@@ -485,8 +493,8 @@ describe('ESPN scoreboard recovery', () => {
       );
       const args =
         definition.name === 'sports_get_scores'
-          ? { league: 'nfl', date: '2026-13-99' }
-          : { league: 'nfl', date_from: '2026-10-08', date_to: '2026-10-08' };
+          ? { league: 'nfl' as const, date: '2026-13-99' }
+          : { league: 'nfl' as const, date_from: '2026-10-08', date_to: '2026-10-08' };
       const outcome = runToolContract(definition, args);
       await vi.runAllTimersAsync();
       const result = await outcome;
@@ -528,8 +536,9 @@ describe('TheSportsDB credential boundary', () => {
     });
     expect(JSON.stringify(result.structuredContent)).not.toContain(upstreamMessage);
     expect(JSON.stringify(result.content)).not.toContain(upstreamMessage);
-    expect(result.structuredContent?.error).not.toHaveProperty('data.body');
-    expect(result.structuredContent?.error).not.toHaveProperty('data.responseBody');
+    const body = structured(result);
+    expect(body.error).not.toHaveProperty('data.body');
+    expect(body.error).not.toHaveProperty('data.responseBody');
     expect(target).toHaveBeenCalledTimes(1);
   });
 

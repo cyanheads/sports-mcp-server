@@ -19,6 +19,7 @@ vi.mock('@/services/thesportsdb/thesportsdb-service.js', () => ({
 
 import { sportsFindPlayer } from '@/mcp-server/tools/definitions/sports-find-player.tool.js';
 import { getTheSportsDbService } from '@/services/thesportsdb/thesportsdb-service.js';
+import { firstText } from '../helpers/tool-result.js';
 
 function makePlayer(overrides: Partial<NormalizedPlayer> = {}): NormalizedPlayer {
   return {
@@ -46,7 +47,7 @@ describe('sportsFindPlayer', () => {
     config.theSportsDbApiKey = '123';
     vi.clearAllMocks();
     vi.mocked(getTheSportsDbService).mockReturnValue(
-      mockTsdbSvc as ReturnType<typeof getTheSportsDbService>,
+      mockTsdbSvc as unknown as ReturnType<typeof getTheSportsDbService>,
     );
   });
   it.each(['123', 'custom-key', '3'])(
@@ -84,8 +85,11 @@ describe('sportsFindPlayer', () => {
     const result = await sportsFindPlayer.handler(input, ctx);
 
     expect(result.players).toHaveLength(1);
-    expect(result.players[0].name).toBe('Shohei Ohtani');
-    expect(result.players[0].id).toBe('tsdb:34185573');
+    const [first] = result.players;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected player');
+    expect(first.name).toBe('Shohei Ohtani');
+    expect(first.id).toBe('tsdb:34185573');
     expect(result.totalFound).toBe(1);
   });
 
@@ -110,7 +114,10 @@ describe('sportsFindPlayer', () => {
 
     // Sport filter is advisory — Messi is returned even though sport: "Curling"
     expect(result.players).toHaveLength(1);
-    expect(result.players[0].name).toBe('Shohei Ohtani');
+    const [first] = result.players;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected player');
+    expect(first.name).toBe('Shohei Ohtani');
   });
 
   it('handles sparse payload — player with no team or nationality', async () => {
@@ -127,8 +134,11 @@ describe('sportsFindPlayer', () => {
     const input = sportsFindPlayer.input.parse({ query: 'Ohtani' });
     const result = await sportsFindPlayer.handler(input, ctx);
 
-    expect(result.players[0].team).toBeNull();
-    expect(result.players[0].nationality).toBeNull();
+    const [first] = result.players;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected player');
+    expect(first.team).toBeNull();
+    expect(first.nationality).toBeNull();
   });
 
   it('formats output completely', () => {
@@ -150,8 +160,7 @@ describe('sportsFindPlayer', () => {
       totalFound: 1,
     };
     const blocks = sportsFindPlayer.format!(result);
-    expect(blocks[0].type).toBe('text');
-    const text = blocks[0].text;
+    const text = firstText(blocks);
     expect(text).toContain('Shohei Ohtani');
     expect(text).toContain('tsdb:34185573');
     expect(text).toContain('34185573');

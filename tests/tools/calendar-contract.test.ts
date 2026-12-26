@@ -11,11 +11,20 @@ import { sportsGetTeam } from '@/mcp-server/tools/definitions/sports-get-team.to
 import * as espn from '@/services/espn/espn-service.js';
 import * as mlb from '@/services/mlb/mlb-service.js';
 import * as tsdb from '@/services/thesportsdb/thesportsdb-service.js';
-import collegeDefaults from '../fixtures/college-default-inventories.json';
-import collegeIds from '../fixtures/college-inventory-ids.json';
-import fixtures from '../fixtures/espn-calendar.json';
+import collegeDefaults from '../fixtures/college-default-inventories.json' with { type: 'json' };
+import collegeIds from '../fixtures/college-inventory-ids.json' with { type: 'json' };
+import fixtures from '../fixtures/espn-calendar.json' with { type: 'json' };
+import { structured } from '../helpers/tool-result.js';
 
 const calls: URL[] = [];
+
+function callAt(index: number): URL {
+  const url = calls[index];
+  expect(url).toBeDefined();
+  if (!url) throw new Error(`Expected fetch call at index ${index}`);
+  return url;
+}
+
 /** Native HTTP fake: route queries exactly, leaving normalization and retry intact. */
 function install(response: (url: URL) => unknown | Response) {
   vi.stubGlobal(
@@ -60,12 +69,12 @@ describe('pre-change characterization', () => {
       date_to: '2026-03-05',
     });
     expect(calls).toHaveLength(2);
-    expect(Object.fromEntries(calls[1].searchParams)).toMatchObject({
+    expect(Object.fromEntries(callAt(1).searchParams)).toMatchObject({
       teamId: '136',
       startDate: '2026-03-05',
       endDate: '2026-03-05',
     });
-    expect(calls[1].searchParams.has('gameType')).toBe(false);
+    expect(callAt(1).searchParams.has('gameType')).toBe(false);
     expect(result.structuredContent).toMatchObject({ games: [{ id: 'mlb:42' }] });
     expect(JSON.stringify(result.content)).toContain('2026-03-06T01:00:00Z');
   });
@@ -73,7 +82,7 @@ describe('pre-change characterization', () => {
     install(() => fixtures['nfl-day']);
     const result = await runToolContract(sportsGetSchedule, { league: 'nfl' });
     expect(calls).toHaveLength(1);
-    expect(calls[0].searchParams.has('dates')).toBe(false);
+    expect(callAt(0).searchParams.has('dates')).toBe(false);
     expect(result.structuredContent).toMatchObject({ games: [{ id: 'espn:401872980' }] });
     expect(JSON.stringify(result.content)).toContain('espn:401872980');
   });
@@ -132,7 +141,7 @@ describe('canonical calendar and team regressions', () => {
           return { dates: [] };
       }
     });
-    const args = { league: 'mlb', team_name: 'SEA' };
+    const args = { league: 'mlb' as const, team_name: 'SEA' };
     const team = await runToolContract(sportsGetTeam, args);
     expect(team.structuredContent).toMatchObject({
       team: { record: null, standingSummary: null },
@@ -154,7 +163,7 @@ describe('canonical calendar and team regressions', () => {
       truncated: true,
     });
     for (const response of [team, first]) {
-      expect(response.structuredContent?.scope).toMatch(/2026.*2027/);
+      expect(structured(response).scope).toMatch(/2026.*2027/);
       expect(JSON.stringify(response.content)).toMatch(/2026.*2027/);
     }
     expect(JSON.stringify(first.content)).toContain('Cancelled');
@@ -178,7 +187,7 @@ describe('canonical calendar and team regressions', () => {
     vi.setSystemTime(new Date(instant));
     install(() => ({ events: [] }));
     const result = await runToolContract(sportsGetScores, { league: 'nfl' });
-    expect(result.structuredContent?.date).toBe(date);
+    expect(structured(result).date).toBe(date);
     expect(JSON.stringify(result.content)).toContain(date);
   });
   it('does not skip preseason when event phase disagrees with stale top-level metadata', async () => {
@@ -202,10 +211,10 @@ describe('canonical calendar and team regressions', () => {
   it.each([
     ['nfl', 'Seahawks', '2025-11-02', 'seahawks-2025', '401772926'],
     ['epl', 'Arsenal', '2026-10-18', 'arsenal-fixtures', '401878769'],
-  ])(
+  ] as const)(
     'uses bounded historical/fixture scoreboard membership for %s %s',
     async (league, team_name, date, key, id) => {
-      const body = fixtures[key as 'seahawks-2025'];
+      const body = fixtures[key];
       const event = body.events.find((event) => event.id === id);
       expect(event).toBeDefined();
       install((url) =>
@@ -219,9 +228,7 @@ describe('canonical calendar and team regressions', () => {
         date_from: date,
         date_to: date,
       });
-      expect(result.structuredContent?.games).toEqual([
-        expect.objectContaining({ id: `espn:${id}` }),
-      ]);
+      expect(structured(result).games).toEqual([expect.objectContaining({ id: `espn:${id}` })]);
       expect(JSON.stringify(result.content)).toContain(`espn:${id}`);
       expect(calls.at(-1)?.pathname).toContain('/scoreboard');
       expect(calls.at(-1)?.searchParams.get('dates')).toBe(date.replaceAll('-', ''));
@@ -261,7 +268,7 @@ describe('canonical calendar and team regressions', () => {
           : { athletes: [] },
     );
     const result = await runToolContract(sportsGetTeam, { league: 'nba', team_name: 'Lakers' });
-    expect(result.structuredContent?.upcomingFixtures).toEqual(
+    expect(structured(result).upcomingFixtures).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'espn:401909092' })]),
     );
     expect(JSON.stringify(result.content)).toContain('espn:401909092');
@@ -270,12 +277,12 @@ describe('canonical calendar and team regressions', () => {
     ['ncaaf', 'Washington Huskies', '264'],
     ['ncaab', 'Gonzaga Bulldogs', '2250'],
     ['ncaab', 'Montana Grizzlies', '149'],
-  ])(
+  ] as const)(
     'resolves %s %s through lookup, schedule, and multi-result search',
     async (league, name, id) => {
       install((url) =>
         url.pathname.endsWith('/teams')
-          ? fixtures[`${league}-teams-full` as 'ncaaf-teams-full']
+          ? fixtures[`${league}-teams-full`]
           : { teams: null, events: [], athletes: [] },
       );
       const lookup = await runToolContract(sportsGetTeam, { league, team_name: name });
@@ -287,7 +294,7 @@ describe('canonical calendar and team regressions', () => {
         date_from: '2026-10-08',
       });
       expect(schedule.isError).not.toBe(true);
-      expect(schedule.structuredContent?.games).toEqual([]);
+      expect(structured(schedule).games).toEqual([]);
       const search = await runToolContract(sportsFindTeam, { league, query: name });
       expect(search.structuredContent).toMatchObject({
         teams: expect.arrayContaining([expect.objectContaining({ id: `espn:${id}` })]),
@@ -302,7 +309,7 @@ describe('canonical calendar and team regressions', () => {
     ['mlb', 'BOS', 'mlb:111'],
     ['mlb', 'Boston Red Sox', 'mlb:111'],
     ['mlb', 'Mariners', 'mlb:136'],
-  ])('preserves unique selector %s %s', async (league, name, id) => {
+  ] as const)('preserves unique selector %s %s', async (league, name, id) => {
     install((url) =>
       url.pathname.endsWith('/teams')
         ? league === 'mlb'
@@ -317,16 +324,22 @@ describe('canonical calendar and team regressions', () => {
   it.each([
     ['nfl', 'New York', ['New York Giants', 'New York Jets']],
     ['mlb', 'Sox', ['Boston Red Sox', 'Chicago White Sox']],
-  ])('rejects %s %s with both complete candidate surfaces', async (league, team_name, names) => {
-    install(() => (league === 'mlb' ? fixtures['mlb-teams'] : fixtures['nfl-teams']));
-    for (const definition of [sportsGetTeam, sportsGetSchedule]) {
-      const result = await runToolContract(definition, { league, team_name });
-      expect(result.structuredContent).toMatchObject({
-        error: { code: -32007, data: { reason: 'ambiguous_team', candidates: expect.any(Array) } },
-      });
-      for (const name of names) expect(JSON.stringify(result.content)).toContain(name);
-    }
-  });
+  ] as const)(
+    'rejects %s %s with both complete candidate surfaces',
+    async (league, team_name, names) => {
+      install(() => (league === 'mlb' ? fixtures['mlb-teams'] : fixtures['nfl-teams']));
+      for (const definition of [sportsGetTeam, sportsGetSchedule]) {
+        const result = await runToolContract(definition, { league, team_name });
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: -32007,
+            data: { reason: 'ambiguous_team', candidates: expect.any(Array) },
+          },
+        });
+        for (const name of names) expect(JSON.stringify(result.content)).toContain(name);
+      }
+    },
+  );
   it('pages a complete same-day Division I slate with defaults, second page, and past-end', async () => {
     install(() => fixtures['ncaab-all-plain']);
     const first = await runToolContract(sportsGetSchedule, {
@@ -354,15 +367,15 @@ describe('canonical calendar and team regressions', () => {
       truncated: false,
       totalReturned: 16,
     });
-    expect(second.structuredContent?.nextDateFrom).toBeUndefined();
+    expect(structured(second).nextDateFrom).toBeUndefined();
     expect(past.structuredContent).toMatchObject({ games: [], totalReturned: 0, truncated: false });
     const ids = [
-      ...(first.structuredContent!.games as Array<{ id: string }>),
-      ...(second.structuredContent!.games as Array<{ id: string }>),
+      ...(structured(first).games as Array<{ id: string }>),
+      ...(structured(second).games as Array<{ id: string }>),
     ].map((game) => game.id);
     expect(new Set(ids).size).toBe(116);
     for (const result of [first, second])
-      for (const game of result.structuredContent!.games as Array<{ id: string }>)
+      for (const game of structured(result).games as Array<{ id: string }>)
         expect(JSON.stringify(result.content)).toContain(game.id);
     expect(JSON.stringify(first.content)).toContain('nextOffset');
   });
@@ -402,7 +415,12 @@ describe('canonical calendar and team regressions', () => {
         id,
       })),
     }));
-    const bounds = { league: 'nfl', date_from: '2026-10-08', date_to: '2026-10-15', limit: 2 };
+    const bounds = {
+      league: 'nfl' as const,
+      date_from: '2026-10-08',
+      date_to: '2026-10-15',
+      limit: 2,
+    };
     const first = await runToolContract(sportsGetSchedule, bounds);
     const second = await runToolContract(sportsGetSchedule, { ...bounds, offset: 2 });
     const last = await runToolContract(sportsGetSchedule, { ...bounds, offset: 4 });
@@ -412,17 +430,16 @@ describe('canonical calendar and team regressions', () => {
       [second, ['espn:2', 'espn:3']],
       [last, ['espn:4']],
     ] as const) {
-      expect(
-        (result.structuredContent?.games as Array<{ id: string }> | undefined)?.map(
-          (game) => game.id,
-        ),
-      ).toEqual(ids);
-      expect(result.structuredContent?.availableGames).toBe(5);
+      const body = structured(result);
+      expect((body.games as Array<{ id: string }> | undefined)?.map((game) => game.id)).toEqual(
+        ids,
+      );
+      expect(body.availableGames).toBe(5);
       for (const id of ids) expect(JSON.stringify(result.content)).toContain(id);
     }
-    expect(first.structuredContent?.nextOffset).toBe(2);
+    expect(structured(first).nextOffset).toBe(2);
     expect(second.structuredContent).toMatchObject({ nextOffset: 4 });
-    expect(second.structuredContent?.nextDateFrom).toBeUndefined();
+    expect(structured(second).nextDateFrom).toBeUndefined();
     expect(last.structuredContent).toMatchObject({
       totalReturned: 1,
       nextDateFrom: '2026-10-15',
@@ -431,16 +448,16 @@ describe('canonical calendar and team regressions', () => {
     expect(past.structuredContent).toMatchObject({ games: [], nextDateFrom: '2026-10-15' });
     const next = await runToolContract(sportsGetSchedule, {
       ...bounds,
-      date_from: last.structuredContent?.nextDateFrom,
+      date_from: structured(last).nextDateFrom,
     });
     expect(next.structuredContent).toMatchObject({
       servedDateFrom: '2026-10-15',
       servedDateTo: '2026-10-15',
       nextOffset: 2,
     });
-    expect(next.structuredContent?.nextDateFrom).toBeUndefined();
+    expect(structured(next).nextDateFrom).toBeUndefined();
     expect(
-      (next.structuredContent?.games as Array<{ id: string }> | undefined)?.map((game) => game.id),
+      (structured(next).games as Array<{ id: string }> | undefined)?.map((game) => game.id),
     ).toEqual(['espn:5', 'espn:6']);
     const repeated = await runToolContract(sportsGetSchedule, { ...bounds, offset: 2 });
     expect(repeated.structuredContent).toEqual(second.structuredContent);
@@ -484,7 +501,7 @@ describe('canonical calendar and team regressions', () => {
       date_to: '2026-12-31',
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0].searchParams.get('endDate')).toBe('2026-10-14');
+    expect(callAt(0).searchParams.get('endDate')).toBe('2026-10-14');
     expect(result.structuredContent).toMatchObject({
       games: [{ id: 'mlb:1', startTimeUtc: '2026-10-09T02:00Z' }],
       nextDateFrom: '2026-10-15',
@@ -510,7 +527,10 @@ describe('canonical calendar and team regressions', () => {
     'rejects invalid pagination or league before fetch %j',
     async (args) => {
       install(() => ({ events: [] }));
-      const result = await runToolContract(sportsGetSchedule, { league: 'nfl', ...args });
+      const result = await runToolContract(sportsGetSchedule, {
+        league: 'nfl',
+        ...args,
+      } as unknown as Parameters<typeof runToolContract<typeof sportsGetSchedule>>[1]);
       expect(result.structuredContent).toMatchObject({ error: { code: -32602 } });
       expect(calls).toHaveLength(0);
     },
@@ -525,13 +545,18 @@ describe('canonical calendar and team regressions', () => {
     });
     expect(result.isError).not.toBe(true);
     expect(calls).toHaveLength(1);
-    expect(calls[0].searchParams.has('dates')).toBe(false);
-    expect(result.structuredContent?.teamFilter).toBeUndefined();
+    expect(callAt(0).searchParams.has('dates')).toBe(false);
+    expect(structured(result).teamFilter).toBeUndefined();
   });
   it('selects upcoming instants without including a stale scheduled game earlier today', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-10-13T12:00:00Z'));
     const event = fixtures['nfl-day'].events[0];
+    expect(event).toBeDefined();
+    if (!event) throw new Error('Expected nfl-day fixture event');
+    const competition = event.competitions[0];
+    expect(competition).toBeDefined();
+    if (!competition) throw new Error('Expected nfl-day fixture competition');
     install((url) =>
       url.pathname.endsWith('/teams')
         ? fixtures['nfl-teams']
@@ -542,47 +567,49 @@ describe('canonical calendar and team regressions', () => {
                   ...event,
                   id: 'earlier',
                   status: { type: { state: 'pre', name: 'STATUS_SCHEDULED' } },
-                  competitions: [{ ...event.competitions[0], date: '2026-10-13T11:00Z' }],
+                  competitions: [{ ...competition, date: '2026-10-13T11:00Z' }],
                 },
                 {
                   ...event,
                   id: 'later',
                   status: { type: { state: 'pre', name: 'STATUS_SCHEDULED' } },
-                  competitions: [{ ...event.competitions[0], date: '2026-10-13T13:00Z' }],
+                  competitions: [{ ...competition, date: '2026-10-13T13:00Z' }],
                 },
               ],
             }
           : { athletes: [] },
     );
     const result = await runToolContract(sportsGetTeam, { league: 'nfl', team_name: 'Cowboys' });
-    expect(result.structuredContent?.upcomingFixtures).toEqual([
+    expect(structured(result).upcomingFixtures).toEqual([
       expect.objectContaining({ id: 'espn:later' }),
     ]);
     expect(JSON.stringify(result.content)).not.toContain('espn:earlier');
   });
   it('orders the retained duplicate record by its provider day rather than its discarded occurrence', async () => {
+    const baseEvent = fixtures['nfl-day'].events[0];
+    expect(baseEvent).toBeDefined();
+    if (!baseEvent) throw new Error('Expected nfl-day fixture event');
+    const baseComp = baseEvent.competitions[0];
+    expect(baseComp).toBeDefined();
+    if (!baseComp) throw new Error('Expected nfl-day fixture competition');
     install((url) => ({
       events:
         url.searchParams.get('dates') === '20261008'
           ? [
               {
-                ...fixtures['nfl-day'].events[0],
+                ...baseEvent,
                 id: 'duplicate',
                 date: '2026-10-08T01:00Z',
-                competitions: [
-                  { ...fixtures['nfl-day'].events[0].competitions[0], date: '2026-10-08T01:00Z' },
-                ],
+                competitions: [{ ...baseComp, date: '2026-10-08T01:00Z' }],
               },
-              { ...fixtures['nfl-day'].events[0], id: 'other' },
+              { ...baseEvent, id: 'other' },
             ]
           : [
               {
-                ...fixtures['nfl-day'].events[0],
+                ...baseEvent,
                 id: 'duplicate',
                 date: '2026-10-09T05:00Z',
-                competitions: [
-                  { ...fixtures['nfl-day'].events[0].competitions[0], date: '2026-10-09T05:00Z' },
-                ],
+                competitions: [{ ...baseComp, date: '2026-10-09T05:00Z' }],
               },
             ],
     }));
@@ -592,9 +619,7 @@ describe('canonical calendar and team regressions', () => {
       date_to: '2026-10-09',
     });
     expect(
-      (result.structuredContent?.games as Array<{ id: string }> | undefined)?.map(
-        (game) => game.id,
-      ),
+      (structured(result).games as Array<{ id: string }> | undefined)?.map((game) => game.id),
     ).toEqual(['espn:other', 'espn:duplicate']);
   });
   it('serves the final four-digit calendar day without overflowing its acquisition loop', async () => {
@@ -614,7 +639,7 @@ describe('canonical calendar and team regressions', () => {
       truncated: false,
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0].searchParams.get('dates')).toBe('99991231');
+    expect(callAt(0).searchParams.get('dates')).toBe('99991231');
   });
   it('preserves the provider October 8 Cowboys game across UTC midnight', async () => {
     install((url) =>
@@ -658,13 +683,16 @@ describe('canonical calendar and team regressions', () => {
       league === 'ncaaf' ? 'college-football' : 'mens-college-basketball',
       createMockContext(),
     );
-    expect(calls[0].searchParams.get('limit')).toBe('1000');
+    expect(callAt(0).searchParams.get('limit')).toBe('1000');
     expect(games.some((t) => t.espnId === (league === 'ncaaf' ? '264' : '2250'))).toBe(true);
   });
   it.each(['ncaaf', 'ncaab'] as const)(
     'normalizes every %s inventory ID with parity against the limit2000 capture',
     async (league) => {
-      const selected = fixtures[`${league}-teams-full`].sports[0].leagues[0].teams;
+      const leagueEntry = fixtures[`${league}-teams-full`].sports[0]?.leagues[0];
+      expect(leagueEntry).toBeDefined();
+      if (!leagueEntry) throw new Error('Expected league fixture');
+      const selected = leagueEntry.teams;
       const projection = {
         sports: [
           {
@@ -704,7 +732,7 @@ describe('canonical calendar and team regressions', () => {
     });
     expect(result.structuredContent).toMatchObject({ games: [{ id: 'espn:401828293' }] });
     expect(JSON.stringify(result.content)).toContain('espn:401828293');
-    expect(calls[0].searchParams.has('limit')).toBe(false);
+    expect(callAt(0).searchParams.has('limit')).toBe(false);
     expect(sportsGetScores.description).toContain('Division I');
   });
   it('preserves the FBS slate without a restrictive limit and discloses coverage', async () => {
@@ -712,9 +740,9 @@ describe('canonical calendar and team regressions', () => {
       url.searchParams.get('groups') === '80' ? fixtures['ncaaf-fbs'] : fixtures['ncaaf-default'],
     );
     const result = await runToolContract(sportsGetScores, { league: 'ncaaf', date: '2026-10-10' });
-    expect(result.structuredContent?.games).toHaveLength(fixtures['ncaaf-default'].events.length);
-    expect(calls[0].searchParams.get('groups')).toBe('80');
-    expect(calls[0].searchParams.has('limit')).toBe(false);
+    expect(structured(result).games).toHaveLength(fixtures['ncaaf-default'].events.length);
+    expect(callAt(0).searchParams.get('groups')).toBe('80');
+    expect(callAt(0).searchParams.has('limit')).toBe(false);
     expect(JSON.stringify(result)).toContain('FBS');
   });
   it('reports a populated slate removed by the team filter with typed enrichment', async () => {
@@ -753,7 +781,7 @@ describe('canonical calendar and team regressions', () => {
         : instant.startsWith('2026-03')
           ? '2026-03-07'
           : '2026-10-31';
-      expect(result.structuredContent?.date).toBe(expected);
+      expect(structured(result).date).toBe(expected);
       expect(JSON.stringify(result.content)).toContain(expected);
     },
   );
@@ -867,8 +895,8 @@ describe('canonical calendar and team regressions', () => {
       truncated: true,
       nextOffset: 2,
     });
-    expect(result.structuredContent?.games).toHaveLength(2);
-    expect(result.structuredContent?.nextDateFrom).toBeUndefined();
+    expect(structured(result).games).toHaveLength(2);
+    expect(structured(result).nextDateFrom).toBeUndefined();
     const last = await runToolContract(sportsGetSchedule, {
       league: 'nfl',
       date_from: '2026-10-08',
@@ -877,7 +905,7 @@ describe('canonical calendar and team regressions', () => {
       offset: 4,
     });
     expect(last.structuredContent).toMatchObject({ nextDateFrom: '2026-10-15' });
-    expect(last.structuredContent?.nextOffset).toBeUndefined();
+    expect(structured(last).nextOffset).toBeUndefined();
     for (const term of ['2026-12-31', '2026-10-14', 'nextOffset'])
       expect(JSON.stringify(result.content)).toContain(term);
   });
@@ -886,8 +914,8 @@ describe('canonical calendar and team regressions', () => {
     async (bounds) => {
       install(() => fixtures['nfl-day']);
       const result = await runToolContract(sportsGetSchedule, { league: 'nfl', ...bounds });
-      expect(calls[0].searchParams.get('dates')).toBe('20261008');
-      expect(result.structuredContent?.games).toHaveLength(1);
+      expect(callAt(0).searchParams.get('dates')).toBe('20261008');
+      expect(structured(result).games).toHaveLength(1);
     },
   );
   it.each([{ date_from: '2026-02-30' }, { date_from: '2026-09-03', date_to: '2026-09-01' }])(
@@ -899,4 +927,289 @@ describe('canonical calendar and team regressions', () => {
       expect(calls).toHaveLength(0);
     },
   );
+
+  it('anchors an undated MLB two-season schedule with zero extra upstream requests (#54)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-26T18:00:00Z'));
+    const buildMlbSeason = (year: number, state: 'Final' | 'Preview', basePk: number) => ({
+      dates: Array.from({ length: 162 }, (_, i) => {
+        const day = new Date(Date.UTC(year, 2, 26 + i));
+        const isoDate = day.toISOString().slice(0, 10);
+        return {
+          date: isoDate,
+          games: [
+            {
+              gamePk: basePk + i,
+              gameType: 'R',
+              gameDate: `${isoDate}T20:10:00Z`,
+              status: {
+                abstractGameState: state,
+                detailedState: state === 'Final' ? 'Final' : 'Scheduled',
+              },
+              teams: {
+                home: { team: { id: 136, name: 'Seattle Mariners', abbreviation: 'SEA' } },
+                away: { team: { id: 111, name: 'Boston Red Sox', abbreviation: 'BOS' } },
+              },
+            },
+          ],
+        };
+      }),
+    });
+    const season2026 = buildMlbSeason(2026, 'Final', 823000);
+    const season2027 = buildMlbSeason(2027, 'Preview', 852500);
+    install((url) => {
+      if (url.pathname.endsWith('/teams')) return fixtures['mlb-teams'];
+      return url.searchParams.get('season') === '2027' ? season2027 : season2026;
+    });
+
+    const anchored = await runToolContract(sportsGetSchedule, {
+      league: 'mlb',
+      team_name: 'Seattle Mariners',
+    });
+    expect(calls).toHaveLength(3);
+    expect(anchored.structuredContent).toMatchObject({
+      availableGames: 324,
+      effectiveLimit: 100,
+      offset: 148,
+      totalReturned: 100,
+      truncated: true,
+      nextOffset: 248,
+    });
+    const anchoredBody = (anchored.structuredContent ?? {}) as {
+      games?: Array<{ id: string }>;
+      notice?: string;
+    };
+    const anchoredIds = (anchoredBody.games ?? []).map((g) => g.id);
+    expect(anchoredIds[13]).toBe('mlb:823161');
+    expect(anchoredIds[14]).toBe('mlb:852500');
+    const notice = anchoredBody.notice ?? '';
+    expect(notice).toContain('offset 148');
+    expect(notice).toContain('offset: 0');
+    expect(notice).toContain('nextOffset');
+    expect(notice).not.toContain('date_from');
+    expect(JSON.stringify(anchored.content)).toContain(notice);
+
+    calls.length = 0;
+    const explicitZero = await runToolContract(sportsGetSchedule, {
+      league: 'mlb',
+      team_name: 'Seattle Mariners',
+      offset: 0,
+    });
+    expect(calls).toHaveLength(3);
+    expect(explicitZero.structuredContent).toMatchObject({
+      offset: 0,
+      totalReturned: 100,
+      nextOffset: 100,
+      truncated: true,
+    });
+    const explicitBody = (explicitZero.structuredContent ?? {}) as {
+      games?: Array<{ id: string }>;
+    };
+    expect(explicitBody.games?.[0]?.id).toBe('mlb:823000');
+  });
+
+  it('anchors an undated deep-playoff ESPN team schedule with zero extra upstream requests (#54)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T18:00:00Z'));
+    const baseEvent = fixtures['lakers-regular'].events[0];
+    expect(baseEvent).toBeDefined();
+    if (!baseEvent) return;
+    const makeEvents = (
+      count: number,
+      startMs: number,
+      state: 'post' | 'pre',
+      seasonType: number,
+      baseId: number,
+    ) =>
+      Array.from({ length: count }, (_, i) => {
+        const date = new Date(startMs + i * 2 * 86_400_000).toISOString().replace('.000Z', 'Z');
+        return {
+          ...baseEvent,
+          id: String(baseId + i),
+          date,
+          seasonType: { type: seasonType },
+          competitions: [
+            {
+              ...baseEvent.competitions[0],
+              date,
+              status: {
+                type: { state, name: state === 'post' ? 'STATUS_FINAL' : 'STATUS_SCHEDULED' },
+              },
+            },
+          ],
+        };
+      });
+    install((url) => {
+      if (url.pathname.endsWith('/teams')) {
+        return {
+          sports: [
+            {
+              leagues: [
+                {
+                  teams: [
+                    {
+                      team: {
+                        id: '25',
+                        name: 'Thunder',
+                        displayName: 'Oklahoma City Thunder',
+                        abbreviation: 'OKC',
+                        location: 'Oklahoma City',
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      }
+      const st = url.searchParams.get('seasontype');
+      if (st === '1') {
+        return { events: makeEvents(6, Date.parse('2025-10-05T00:00:00Z'), 'post', 1, 1000) };
+      }
+      if (st === '3') {
+        return {
+          events: [
+            ...makeEvents(13, Date.parse('2026-04-20T00:00:00Z'), 'post', 3, 3000),
+            ...makeEvents(2, Date.parse('2026-06-16T00:30:00Z'), 'pre', 3, 3100),
+          ],
+        };
+      }
+      return {
+        season: { year: 2026, type: 2 },
+        events: makeEvents(82, Date.parse('2025-10-22T00:00:00Z'), 'post', 2, 2000),
+      };
+    });
+
+    const result = await runToolContract(sportsGetSchedule, {
+      league: 'nba',
+      team_name: 'Oklahoma City Thunder',
+    });
+    expect(calls).toHaveLength(4);
+    expect(result.structuredContent).toMatchObject({
+      availableGames: 103,
+      effectiveLimit: 100,
+      offset: 3,
+      totalReturned: 100,
+      truncated: false,
+    });
+    const espnBody = (result.structuredContent ?? {}) as { games?: Array<{ id: string }> };
+    expect((espnBody.games ?? []).map((g) => g.id)).toContain('espn:3100');
+    expect(JSON.stringify(result.content)).toContain('offset 3');
+  });
+
+  it('delivers NHL W-L-OTL records through real EspnService onto both surfaces with zero extra requests (#56)', async () => {
+    install((url) => {
+      if (url.pathname.endsWith('/teams')) {
+        return {
+          sports: [
+            {
+              leagues: [
+                {
+                  teams: [
+                    {
+                      team: {
+                        id: '124292',
+                        name: 'Kraken',
+                        displayName: 'Seattle Kraken',
+                        abbreviation: 'SEA',
+                        location: 'Seattle',
+                      },
+                    },
+                    {
+                      team: {
+                        id: '11',
+                        name: 'Devils',
+                        displayName: 'New Jersey Devils',
+                        abbreviation: 'NJD',
+                        location: 'New Jersey',
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+      }
+      if (url.pathname.endsWith('/teams/124292')) {
+        return {
+          team: {
+            id: '124292',
+            name: 'Kraken',
+            displayName: 'Seattle Kraken',
+            abbreviation: 'SEA',
+            location: 'Seattle',
+            standingSummary: '12th in Western Conference',
+            record: {
+              items: [
+                {
+                  type: 'total',
+                  summary: '15-14',
+                  stats: [
+                    { name: 'wins', value: 15 },
+                    { name: 'losses', value: 14 },
+                    { name: 'otLosses', value: 7 },
+                    { name: 'shootoutLosses', value: 0 },
+                  ],
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (url.pathname.endsWith('/teams/11')) {
+        return {
+          team: {
+            id: '11',
+            name: 'Devils',
+            displayName: 'New Jersey Devils',
+            abbreviation: 'NJD',
+            location: 'New Jersey',
+            standingSummary: '2nd in Eastern Conference',
+            record: {
+              items: [
+                {
+                  type: 'total',
+                  summary: '27-11',
+                  stats: [
+                    { name: 'wins', value: 27 },
+                    { name: 'losses', value: 11 },
+                    { name: 'otLosses', value: 0 },
+                  ],
+                },
+              ],
+            },
+          },
+        };
+      }
+      if (url.pathname.endsWith('/roster')) return { athletes: [] };
+      return { events: [] };
+    });
+
+    const kraken = await runToolContract(sportsGetTeam, {
+      league: 'nhl',
+      team_name: 'Seattle Kraken',
+    });
+    expect(calls).toHaveLength(4);
+    expect(kraken.structuredContent).toMatchObject({
+      team: { record: { overall: '15-14-7', home: null, road: null } },
+    });
+    expect(JSON.stringify(kraken.content)).toContain(
+      '**Record:** Overall 15-14-7 | Home N/A | Road N/A',
+    );
+
+    calls.length = 0;
+    const devils = await runToolContract(sportsGetTeam, {
+      league: 'nhl',
+      team_name: 'New Jersey Devils',
+    });
+    expect(calls).toHaveLength(4);
+    expect(devils.structuredContent).toMatchObject({
+      team: { record: { overall: '27-11-0', home: null, road: null } },
+    });
+    expect(JSON.stringify(devils.content)).toContain(
+      '**Record:** Overall 27-11-0 | Home N/A | Road N/A',
+    );
+  });
 });

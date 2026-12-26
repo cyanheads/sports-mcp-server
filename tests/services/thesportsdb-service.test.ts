@@ -123,4 +123,25 @@ describe('TheSportsDbService', () => {
       source: 'thesportsdb',
     });
   });
+
+  it.each([
+    ['LA Clippers', ['LA Clippers']],
+    [
+      'Club Atlético de Madrid, Atlético de Madrid, At. Madrid ,Atl. Madrid, , ',
+      ['Club Atlético de Madrid', 'Atlético de Madrid', 'At. Madrid', 'Atl. Madrid'],
+    ],
+    ['', undefined],
+    [' ,  , ', undefined],
+    [null, undefined],
+  ])('parses strTeamAlternate %j into alternateNames', async (strTeamAlternate, expected) => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({
+        teams: [
+          { idTeam: '134866', idESPN: '0', strTeam: 'Los Angeles Clippers', strTeamAlternate },
+        ],
+      }),
+    );
+    const team = await new TheSportsDbService().lookupTeam('134866', createMockContext());
+    expect(team?.alternateNames).toEqual(expected);
+  });
 });

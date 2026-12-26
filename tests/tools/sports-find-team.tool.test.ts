@@ -28,6 +28,7 @@ import { sportsFindTeam } from '@/mcp-server/tools/definitions/sports-find-team.
 import { getEspnService } from '@/services/espn/espn-service.js';
 import { getMlbService } from '@/services/mlb/mlb-service.js';
 import { getTheSportsDbService } from '@/services/thesportsdb/thesportsdb-service.js';
+import { firstText, structured } from '../helpers/tool-result.js';
 
 function makeTeam(overrides: Partial<NormalizedTeam> = {}): NormalizedTeam {
   return {
@@ -57,10 +58,14 @@ describe('sportsFindTeam', () => {
     config.theSportsDbApiKey = '123';
     vi.clearAllMocks();
     mockEspnSvc.getTeams.mockResolvedValue([]);
-    vi.mocked(getEspnService).mockReturnValue(mockEspnSvc as ReturnType<typeof getEspnService>);
-    vi.mocked(getMlbService).mockReturnValue(mockMlbSvc as ReturnType<typeof getMlbService>);
+    vi.mocked(getEspnService).mockReturnValue(
+      mockEspnSvc as unknown as ReturnType<typeof getEspnService>,
+    );
+    vi.mocked(getMlbService).mockReturnValue(
+      mockMlbSvc as unknown as ReturnType<typeof getMlbService>,
+    );
     vi.mocked(getTheSportsDbService).mockReturnValue(
-      mockTsdbSvc as ReturnType<typeof getTheSportsDbService>,
+      mockTsdbSvc as unknown as ReturnType<typeof getTheSportsDbService>,
     );
   });
   it.each(['123', 'custom-key', '3'])(
@@ -100,7 +105,10 @@ describe('sportsFindTeam', () => {
     const result = await sportsFindTeam.handler(input, ctx);
 
     expect(result.teams).toHaveLength(1);
-    expect(result.teams[0].name).toBe('Arsenal');
+    const [first] = result.teams;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected team');
+    expect(first.name).toBe('Arsenal');
     expect(result.totalFound).toBe(1);
     expect(result.query).toBe('Arsenal');
   });
@@ -108,22 +116,25 @@ describe('sportsFindTeam', () => {
   it.each(['espn', 'mlb-scoped', 'mlb-unscoped'])(
     'merges same-ID metadata before name dedup: %s',
     async (path) => {
+      const isEspn = path === 'espn';
       const retained = makeTeam({
-        league: 'MLB',
-        espnId: path === 'espn' ? '359' : null,
-        mlbId: path === 'espn' ? null : 136,
+        league: isEspn ? 'English Premier League' : 'MLB',
+        espnId: isEspn ? '359' : null,
+        mlbId: isEspn ? null : 136,
+        abbreviation: '',
         logoUrl: null,
         venueName: null,
       });
       const candidate = makeTeam({
-        id: path === 'espn' ? 'espn:359' : 'mlb:136',
-        espnId: path === 'espn' ? '359' : null,
+        id: isEspn ? 'espn:359' : 'mlb:136',
+        espnId: isEspn ? '359' : null,
         tsdbId: null,
         displayName: 'Arsenal Alternate',
+        abbreviation: 'ARS',
         logoUrl: 'badge',
         venueName: 'Park',
-        source: path === 'espn' ? 'espn' : 'mlbstats',
-        mlbId: path === 'espn' ? null : 136,
+        source: isEspn ? 'espn' : 'mlbstats',
+        mlbId: isEspn ? null : 136,
       });
       const unrelated = makeTeam({
         id: 'tsdb:other',
@@ -131,14 +142,14 @@ describe('sportsFindTeam', () => {
         mlbId: null,
         tsdbId: 'other',
         displayName: 'Arsenal Other',
-        league: 'MLB',
+        league: isEspn ? 'English Premier League' : 'MLB',
       });
       mockTsdbSvc.searchTeams.mockResolvedValue([retained, unrelated]);
-      mockEspnSvc.getTeams.mockResolvedValue(path === 'espn' ? [candidate] : []);
-      mockMlbSvc.getTeams.mockResolvedValue(path === 'espn' ? [] : [candidate]);
+      mockEspnSvc.getTeams.mockResolvedValue(isEspn ? [candidate] : []);
+      mockMlbSvc.getTeams.mockResolvedValue(isEspn ? [] : [candidate]);
       const input = {
         query: 'Arsenal',
-        ...(path === 'mlb-unscoped' ? {} : { league: 'mlb' as const }),
+        ...(path === 'mlb-unscoped' ? {} : { league: (isEspn ? 'epl' : 'mlb') as 'epl' | 'mlb' }),
       };
       const before = structuredClone([retained, candidate, unrelated]);
       const result = await runToolContract(sportsFindTeam, input);
@@ -146,18 +157,20 @@ describe('sportsFindTeam', () => {
         teams: [
           {
             id: 'tsdb:133604',
-            displayName: 'Arsenal',
+            displayName: 'Arsenal Alternate',
+            abbreviation: 'ARS',
             logoUrl: 'badge',
             venueName: 'Park',
+            leagueKey: isEspn ? 'epl' : 'mlb',
             tsdbId: '133604',
             espnId: retained.espnId,
             mlbId: retained.mlbId,
           },
-          { id: 'tsdb:other', displayName: 'Arsenal Other' },
+          { id: 'tsdb:other', displayName: 'Arsenal Other', leagueKey: null },
         ],
         totalFound: 2,
       });
-      expect(JSON.stringify(result.content)).toContain('Logo: Arsenal (badge)');
+      expect(JSON.stringify(result.content)).toContain('Logo: Arsenal Alternate (badge)');
       expect([retained, candidate, unrelated]).toEqual(before);
       expect((await runToolContract(sportsFindTeam, input)).structuredContent).toEqual(
         result.structuredContent,
@@ -169,6 +182,124 @@ describe('sportsFindTeam', () => {
       });
     },
   );
+
+  it('prefers MLB StatsAPI displayName over ESPN and TSDB on mlb merges', async () => {
+    const tsdbTeam = makeTeam({
+      id: 'tsdb:135261',
+      espnId: '11',
+      mlbId: null,
+      tsdbId: '135261',
+      displayName: 'Oakland Athletics',
+      alternateNames: ['Athletics'],
+      name: 'Athletics',
+      abbreviation: '',
+      location: '',
+      league: 'MLB',
+      venueName: 'Sutter Health Park',
+      source: 'thesportsdb',
+    });
+    const espnTeam = makeTeam({
+      id: 'espn:11',
+      espnId: '11',
+      mlbId: null,
+      tsdbId: null,
+      displayName: 'Athletics ESPN',
+      name: 'Athletics',
+      abbreviation: 'ATH',
+      location: 'Athletics',
+      league: 'mlb',
+      source: 'espn',
+    });
+    const mlbTeam = makeTeam({
+      id: 'mlb:133',
+      espnId: null,
+      mlbId: 133,
+      tsdbId: null,
+      displayName: 'Athletics',
+      name: 'Athletics',
+      abbreviation: 'ATH',
+      location: 'Sacramento',
+      league: 'mlb',
+      source: 'mlbstats',
+    });
+    mockTsdbSvc.searchTeams.mockResolvedValue([tsdbTeam]);
+    mockEspnSvc.getTeams.mockResolvedValue([espnTeam]);
+    mockMlbSvc.getTeams.mockResolvedValue([mlbTeam]);
+
+    const result = await runToolContract(sportsFindTeam, { query: 'Athletics', league: 'mlb' });
+    expect(result.structuredContent).toMatchObject({
+      teams: [
+        {
+          id: 'tsdb:135261',
+          displayName: 'Athletics',
+          abbreviation: 'ATH',
+          espnId: '11',
+          mlbId: 133,
+          tsdbId: '135261',
+          leagueKey: 'mlb',
+          venueName: 'Sutter Health Park',
+        },
+      ],
+      totalFound: 1,
+    });
+  });
+
+  it('links TSDB to MLB StatsAPI transitively when ESPN shares both espnId and MLB displayName', async () => {
+    mockTsdbSvc.searchTeams.mockResolvedValue([
+      makeTeam({
+        id: 'tsdb:135255',
+        espnId: '5',
+        mlbId: null,
+        tsdbId: '135255',
+        displayName: 'Cleveland Indians',
+        name: 'Indians',
+        abbreviation: 'CLE',
+        league: 'MLB',
+        source: 'thesportsdb',
+      }),
+    ]);
+    mockEspnSvc.getTeams.mockResolvedValue([
+      makeTeam({
+        id: 'espn:5',
+        espnId: '5',
+        mlbId: null,
+        tsdbId: null,
+        displayName: 'Cleveland Guardians',
+        name: 'Guardians',
+        abbreviation: 'CLE',
+        league: 'mlb',
+        source: 'espn',
+      }),
+    ]);
+    mockMlbSvc.getTeams.mockResolvedValue([
+      makeTeam({
+        id: 'mlb:114',
+        espnId: null,
+        mlbId: 114,
+        tsdbId: null,
+        displayName: 'Cleveland Guardians',
+        name: 'Guardians',
+        abbreviation: 'CLE',
+        league: 'mlb',
+        source: 'mlbstats',
+      }),
+    ]);
+
+    const result = await runToolContract(sportsFindTeam, { query: 'Cleveland', league: 'mlb' });
+    expect(result.structuredContent).toMatchObject({
+      teams: [
+        {
+          id: 'tsdb:135255',
+          displayName: 'Cleveland Guardians',
+          espnId: '5',
+          mlbId: 114,
+          tsdbId: '135255',
+          leagueKey: 'mlb',
+        },
+      ],
+      totalFound: 1,
+    });
+  });
 
   it('throws no_match with recovery hint when nothing found across all sources', async () => {
     mockTsdbSvc.searchTeams.mockResolvedValue([]);
@@ -199,9 +330,12 @@ describe('sportsFindTeam', () => {
 
     // Only one record returned after dedup
     expect(result.teams).toHaveLength(1);
+    const [first] = result.teams;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected team');
     // espnId merged from ESPN record; tsdbId retained from TSDB record
-    expect(result.teams[0].espnId).toBe('359');
-    expect(result.teams[0].tsdbId).toBe('133604');
+    expect(first.espnId).toBe('359');
+    expect(first.tsdbId).toBe('133604');
   });
 
   it('fetches MLB service when league=mlb is specified, merging mlbId into result', async () => {
@@ -242,9 +376,12 @@ describe('sportsFindTeam', () => {
     const result = await sportsFindTeam.handler(input, ctx);
 
     expect(result.teams).toHaveLength(1);
-    expect(result.teams[0].espnId).toBe('12');
-    expect(result.teams[0].mlbId).toBe(136);
-    expect(result.teams[0].tsdbId).toBe('135262');
+    const [first] = result.teams;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected team');
+    expect(first.espnId).toBe('12');
+    expect(first.mlbId).toBe(136);
+    expect(first.tsdbId).toBe('135262');
   });
 
   it('merges ESPN espnId into TSDB record when both sources return the same team', async () => {
@@ -271,8 +408,11 @@ describe('sportsFindTeam', () => {
     const result = await sportsFindTeam.handler(input, ctx);
 
     expect(result.teams).toHaveLength(1);
-    expect(result.teams[0].espnId).toBe('359');
-    expect(result.teams[0].tsdbId).toBe('133604');
+    const [first] = result.teams;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected team');
+    expect(first.espnId).toBe('359');
+    expect(first.tsdbId).toBe('133604');
   });
 
   it('retains an already-matching Bundesliga TSDB league', async () => {
@@ -372,8 +512,15 @@ describe('sportsFindTeam', () => {
     const result = await sportsFindTeam.handler(input, ctx);
 
     expect(result.teams).toHaveLength(1);
-    expect(result.teams[0].espnId).toBe('359');
-    expect(mockEspnSvc.getTeams).toHaveBeenCalledWith('soccer', 'eng.1', ctx);
+    const [first] = result.teams;
+    expect(first).toBeDefined();
+    if (!first) throw new Error('Expected team');
+    expect(first.espnId).toBe('359');
+    expect(mockEspnSvc.getTeams).toHaveBeenCalledWith(
+      'soccer',
+      'eng.1',
+      expect.objectContaining({ requestId: ctx.requestId, signal: expect.any(AbortSignal) }),
+    );
   });
 
   it('formats output completely', () => {
@@ -399,8 +546,7 @@ describe('sportsFindTeam', () => {
       totalFound: 1,
     };
     const blocks = sportsFindTeam.format!(result);
-    expect(blocks[0].type).toBe('text');
-    const text = blocks[0].text;
+    const text = firstText(blocks);
     expect(text).toContain('Arsenal');
     expect(text).toContain('tsdb:133604');
     expect(text).toContain('thesportsdb');
@@ -486,49 +632,113 @@ describe('sportsFindTeam', () => {
     mockEspnSvc.getTeams.mockRejectedValue(serviceUnavailable('ESPN'));
     mockMlbSvc.getTeams.mockRejectedValue(serviceUnavailable('MLB'));
     const result = await runToolContract(sportsFindTeam, { query: 'Arsenal', league: 'mlb' });
-    expect(result.structuredContent.unavailableSources).toHaveLength(2);
+    expect(structured(result).unavailableSources).toHaveLength(2);
   });
 
-  it('retains unscoped results when TheSportsDB is unavailable and leaves scoped failures terminal', async () => {
-    const outage = serviceUnavailable('private provider message');
-    mockTsdbSvc.searchTeams.mockRejectedValue(outage);
-    mockMlbSvc.getTeams.mockResolvedValue([
-      makeTeam({ source: 'mlbstats', league: 'mlb', mlbId: 136 }),
-    ]);
-    const success = await runToolContract(sportsFindTeam, { query: 'Arsenal' });
-    expect(success.structuredContent).toMatchObject({
-      totalFound: 1,
-      notice: expect.stringContaining('TheSportsDB unavailable'),
-    });
-    expect(JSON.stringify(success.content)).toContain('TheSportsDB unavailable');
-    expect(JSON.stringify(success)).not.toContain('private provider message');
-    mockMlbSvc.getTeams.mockResolvedValue([]);
-    const empty = await runToolContract(sportsFindTeam, { query: 'Arsenal' });
-    expect(empty.structuredContent).toMatchObject({
-      error: {
-        data: {
-          reason: 'sources_unavailable',
-          recovery: { hint: expect.stringContaining('TheSportsDB') },
-        },
-      },
-    });
-    expect(JSON.stringify(empty.content)).toContain('TheSportsDB');
+  it.each([
+    ['ServiceUnavailable', serviceUnavailable('private provider message')],
+    ['RateLimited', new McpError(JsonRpcErrorCode.RateLimited, 'TheSportsDB returned HTTP 429.')],
+    [
+      'Timeout',
+      new McpError(JsonRpcErrorCode.Timeout, 'TheSportsDB request timed out.', {
+        errorSource: 'FetchTimeout',
+      }),
+    ],
+  ])(
+    'retains both unscoped and scoped results when TheSportsDB fails with %s',
+    async (_label, outage) => {
+      mockTsdbSvc.searchTeams.mockRejectedValue(outage);
+      mockMlbSvc.getTeams.mockResolvedValue([
+        makeTeam({ source: 'mlbstats', league: 'mlb', mlbId: 136 }),
+      ]);
+      mockEspnSvc.getTeams.mockResolvedValue([
+        makeTeam({ id: 'espn:359', source: 'espn', league: 'eng.1', espnId: '359', tsdbId: null }),
+      ]);
+
+      for (const input of [{ query: 'Arsenal' }, { query: 'Arsenal', league: 'epl' as const }]) {
+        const success = await runToolContract(sportsFindTeam, input);
+        expect(success.isError).toBeUndefined();
+        expect(success.structuredContent).toMatchObject({
+          notice: 'TheSportsDB unavailable. Retry later for TheSportsDB results.',
+        });
+        expect(JSON.stringify(success.content)).toContain(
+          'TheSportsDB unavailable. Retry later for TheSportsDB results.',
+        );
+        expect(JSON.stringify(success)).not.toContain('private provider message');
+      }
+
+      mockMlbSvc.getTeams.mockResolvedValue([]);
+      mockEspnSvc.getTeams.mockResolvedValue([]);
+      for (const input of [{ query: 'Arsenal' }, { query: 'Arsenal', league: 'epl' as const }]) {
+        const empty = await runToolContract(sportsFindTeam, input);
+        expect(empty.structuredContent).toMatchObject({
+          error: {
+            data: {
+              reason: 'sources_unavailable',
+              recovery: { hint: expect.stringContaining('TheSportsDB') },
+            },
+          },
+        });
+        expect(JSON.stringify(empty.content)).toContain('TheSportsDB');
+      }
+    },
+  );
+
+  it.each([
+    JsonRpcErrorCode.Unauthorized,
+    JsonRpcErrorCode.Forbidden,
+    JsonRpcErrorCode.InvalidParams,
+    JsonRpcErrorCode.NotFound,
+    JsonRpcErrorCode.ValidationError,
+  ])(
+    'preserves terminal TheSportsDB error code %i on both unscoped and scoped searches',
+    async (code) => {
+      const rejected = new McpError(code, 'Rejected');
+      mockTsdbSvc.searchTeams.mockRejectedValue(rejected);
+      mockMlbSvc.getTeams.mockResolvedValue([]);
+      for (const input of [{ query: 'Arsenal' }, { query: 'Arsenal', league: 'epl' as const }]) {
+        await expect(
+          sportsFindTeam.handler(input, createMockContext({ errors: sportsFindTeam.errors })),
+        ).rejects.toBe(rejected);
+      }
+    },
+  );
+
+  it('preserves caller FetchSignalTimeout as terminal on scoped searches', async () => {
+    const externalTimeout = new McpError(
+      JsonRpcErrorCode.Timeout,
+      'TheSportsDB request reached its external deadline.',
+      { errorSource: 'FetchSignalTimeout' },
+    );
+    mockTsdbSvc.searchTeams.mockRejectedValue(externalTimeout);
     await expect(
       sportsFindTeam.handler(
         { query: 'Arsenal', league: 'epl' },
         createMockContext({ errors: sportsFindTeam.errors }),
       ),
-    ).rejects.toBe(outage);
+    ).rejects.toBe(externalTimeout);
   });
-  it('preserves a rejected TheSportsDB credential on unscoped searches', async () => {
-    const rejected = new McpError(JsonRpcErrorCode.Unauthorized, 'Invalid credential');
-    mockTsdbSvc.searchTeams.mockRejectedValue(rejected);
-    mockMlbSvc.getTeams.mockResolvedValue([]);
-    await expect(
-      sportsFindTeam.handler(
-        { query: 'Arsenal' },
-        createMockContext({ errors: sportsFindTeam.errors }),
-      ),
-    ).rejects.toBe(rejected);
+
+  it('skips TheSportsDB for scoped ncaaf and ncaab searches', async () => {
+    mockEspnSvc.getTeams.mockResolvedValue([
+      makeTeam({
+        id: 'espn:2250',
+        espnId: '2250',
+        tsdbId: null,
+        displayName: 'Gonzaga Bulldogs',
+        name: 'Bulldogs',
+        location: 'Gonzaga',
+        abbreviation: 'GONZ',
+        league: 'mens-college-basketball',
+        source: 'espn',
+      }),
+    ]);
+    const result = await runToolContract(sportsFindTeam, { query: 'Gonzaga', league: 'ncaab' });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      teams: [{ espnId: '2250', displayName: 'Gonzaga Bulldogs', leagueKey: 'ncaab' }],
+    });
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(mockTsdbSvc.searchTeams).not.toHaveBeenCalled();
   });
 });
